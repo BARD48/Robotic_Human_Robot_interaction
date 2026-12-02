@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/duckie-teleop/config.env"
+if [ -f "$CONFIG_FILE" ]; then
+  # shellcheck disable=SC1090
+  source "$CONFIG_FILE"
+fi
+
+IFACE="${IFACE:-auto}"
+CON_NAME="${CON_NAME:-duckiebot-eth}"
+LOCAL_IP="${LOCAL_IP:-192.168.77.1/24}"
+BOT_IP="${BOT_IP:-192.168.77.2}"
+BOT_USER="${BOT_USER:-duckie}"
+SSH_HOST="${SSH_HOST:-duckie}"
+PORT="${PORT:-8888}"
+URL="http://${BOT_IP}:${PORT}"
+REMOTE_SERVER="/home/${BOT_USER}/duckie_teleop_server.py"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "$HOME/.local/share/duckie-teleop/duckie_teleop_server.py" ]; then
+  LOCAL_SERVER="$HOME/.local/share/duckie-teleop/duckie_teleop_server.py"
+elif [ -f "${SCRIPT_DIR}/../server/duckie_teleop_server.py" ]; then
+  LOCAL_SERVER="${SCRIPT_DIR}/../server/duckie_teleop_server.py"
+else
+  LOCAL_SERVER=""
+fi
+
+NO_BROWSER=0
+STOP_ALL=0
+CMD="start"
+
+for arg in "$@"; do
+  case "$arg" in
+    start|stop|status|ssh) CMD="$arg" ;;
+    --no-browser) NO_BROWSER=1 ;;
+    --all) STOP_ALL=1 ;;
+    -h|--help)
+      cat <<EOF
+Usage: duckie-teleop [start|stop|status|ssh] [--no-browser] [--all]
+
+  start (default)  Bring up Ethernet (${LOCAL_IP}), start Duckiebot teleop UI, and open browser.
+  stop             Stop the teleop server on the Duckiebot and bring down ${CON_NAME}.
+                   Add --all to also stop ros and duckiebot-interface containers.
+  status           Show Ethernet link, ping, and teleop server status.
+  ssh              Open an SSH shell to the Duckiebot.
+  --no-browser     Don't auto-open the browser on start.
+
+Config file: ${CONFIG_FILE}
+EOF
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $arg (try --help)" >&2
+      exit 1
+      ;;
+  esac
+done
+
+resolve_iface() {
+  if [ "$IFACE" != "auto" ]; then
+    echo "$IFACE"
+    return 0
+  fi
+  nmcli -t -f DEVICE,TYPE device status 2>/dev/null | awk -F: '$2=="ethernet"{print $1; exit}'
+}
+
+resolve_ssh_target() {
+  if [ -f "$HOME/.ssh/config" ] && grep -qE "^Host[[:space:]]+${SSH_HOST}([[:space:]]|$)" "$HOME/.ssh/config"; then
+    echo "$SSH_HOST"
+  else
+    echo "${BOT_USER}@${BOT_IP}"
+  fi
+}
+
+ssh_cmd() {
+  local target
+  target="$(resolve_ssh_target)"
+  if [ -f "$HOME/.ssh/id_ed25519_duckie" ] && ssh -o BatchMode=yes -o ConnectTimeout=5 "$target" true >/dev/null 2>&1; then
+    ssh -o BatchMode=yes -o ConnectTimeout=8 "$target" "$@"
+  else
+    ssh -o ConnectTimeout=8 "$target" "$@"
+  fi
+}
+
+scp_cmd() {
+  local target
+  target="$(resolve_ssh_target)"
+  if [ -f "$HOME/.ssh/id_ed25519_duckie" ] && ssh -o BatchMode=yes -o ConnectTimeout=5 "$target" true >/dev/null 2>&1; then
+    scp -q -o BatchMode=yes -o ConnectTimeout=8 "$1" "${target}:$2"
+  else
+    scp -q -o ConnectTimeout=8 "$1" "${target}:$2"
+  fi
+}
+
+check_http_status() {
+  python3 -c "
+import sys, urllib.request
+try:
+    r = urllib.request.urlopen('${URL}/status', timeout=2)
+    if r.status == 200:
+        print(r.read().decode('utf-8'))
+        sys.exit(0)
+except Exception:
+    pass
+sys.exit(1)
+" 2>/dev/null
+}
+
+ensure_eth_up() {
+  local dev
+  dev="$(resolve_iface)"
+  if [ -z "$dev" ] || ! ip link show "$dev" >/dev/null 2>&1; then
+    echo "Error: No Ethernet interface found. Set IFACE in ${CONFIG_FILE}." >&2
+    exit 1
+  fi
+  if [ "$(cat "/sys/class/net/${dev}/carrier" 2>/dev/null || echo 0)" != "1" ]; then
+    echo "Error: No Ethernet link detected on ${dev} (cable unplugged or Duckiebot off)." >&2
+    exit 1
+  fi
+  if ! nmcli connection show "$CON_NAME" >/dev/null 2>&1; then
+    nmcli connection add type ethernet ifname "$dev" con-name "$CON_NAME" \
+      ipv4.method manual ipv4.addresses "$LOCAL_IP" \
+      ipv4.gateway "" ipv4.never-default yes \
+      connection.autoconnect no connection.mdns 2 >/dev/null
+  fi
+  nmcli connection up "$CON_NAME" >/dev/null
+}
+
+wait_for_ping() {
+  for _ in $(seq 1 15); do
+    if ping -c 1 -W 1 "$BOT_IP" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+do_start() {
+  local dev
+  dev="$(resolve_iface)"
+  echo "[1/3] Bringing up ${dev:-ethernet} (${LOCAL_IP})..."
+  ensure_eth_up
+
+  echo "[2/3] Waiting for Duckiebot at ${BOT_IP}..."
+  if ! wait_for_ping; then
+    echo "Error: Duckiebot (${BOT_IP}) did not respond to ping." >&2
+    exit 1
+  fi
+
+  if check_http_status >/dev/null; then
+    echo "[3/3] Teleop server is already running at ${URL}"
+  else
+    echo "[3/3] Starting ROS & teleop server on Duckiebot..."
+    if [ -n "$LOCAL_SERVER" ] && [ -f "$LOCAL_SERVER" ]; then
+      scp_cmd "$LOCAL_SERVER" "$REMOTE_SERVER"
+    fi
+
+    ssh_cmd "TELEOP_PORT=${PORT} REMOTE_SERVER=${REMOTE_SERVER} bash -s" <<'REMOTE_EOF'
+set -e
+NEED_WAIT=0
+for c in ros duckiebot-interface; do
+  if [ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null || echo false)" != "true" ]; then
+    docker start "$c" >/dev/null
+    NEED_WAIT=1
+  fi
+done
+if [ "$NEED_WAIT" = "1" ]; then
+  sleep 6
+fi
+docker cp "$REMOTE_SERVER" duckiebot-interface:/tmp/duckie_teleop_server.py
+docker exec -d -e "TELEOP_PORT=${TELEOP_PORT}" duckiebot-interface bash -lc '
+  source /opt/ros/noetic/setup.bash
+  [ -f /code/catkin_ws/devel/setup.bash ] && source /code/catkin_ws/devel/setup.bash
+  [ -f /environment.sh ] && source /environment.sh 2>/dev/null || true
+  exec python3 /tmp/duckie_teleop_server.py > /tmp/duckie_teleop.log 2>&1
+'
+REMOTE_EOF
+
+    READY=0
+    for _ in $(seq 1 25); do
+      if check_http_status >/dev/null; then
+        READY=1
+        break
+      fi
+      sleep 1
+    done
+    if [ "$READY" != "1" ]; then
+      echo "Error: Teleop server did not become ready at ${URL}/status." >&2
+      ssh_cmd "docker exec duckiebot-interface cat /tmp/duckie_teleop.log 2>&1 || true" >&2
+      exit 1
+    fi
+  fi
+
+  echo "Ready! Teleop UI: ${URL}"
+  if [ "$NO_BROWSER" = "0" ] && command -v xdg-open >/dev/null 2>&1; then
+    nohup xdg-open "$URL" >/dev/null 2>&1 &
+  fi
+}
+
+do_stop() {
+  if ping -c 1 -W 1 "$BOT_IP" >/dev/null 2>&1; then
+    echo "Stopping teleop server on Duckiebot..."
+    ssh_cmd 'docker exec duckiebot-interface pkill -f "^python3 /tmp/duckie_teleop_server.py" || true'
+    if [ "$STOP_ALL" = "1" ]; then
+      echo "Stopping ros and duckiebot-interface containers..."
+      ssh_cmd 'docker stop duckiebot-interface ros >/dev/null || true'
+    fi
+  fi
+  echo "Bringing down ${CON_NAME}..."
+  nmcli connection down "$CON_NAME" >/dev/null 2>&1 || true
+  echo "Stopped."
+}
+
+do_status() {
+  local dev
+  dev="$(resolve_iface)"
+  echo "Ethernet: $(ip -br addr show "${dev:-eth0}" 2>/dev/null || echo 'not found')"
+  if ping -c 1 -W 1 "$BOT_IP" >/dev/null 2>&1; then
+    echo "Ping ${BOT_IP}: OK"
+  else
+    echo "Ping ${BOT_IP}: UNREACHABLE"
+  fi
+  if OUT="$(check_http_status)"; then
+    echo "Teleop (${URL}): UP -> ${OUT}"
+  else
+    echo "Teleop (${URL}): DOWN"
+  fi
+}
+
+case "$CMD" in
+  start) do_start ;;
+  stop) do_stop ;;
+  status) do_status ;;
+  ssh) exec ssh "$(resolve_ssh_target)" ;;
+esac

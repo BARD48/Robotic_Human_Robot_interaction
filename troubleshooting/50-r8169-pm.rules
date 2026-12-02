@@ -1,0 +1,8 @@
+# Prevent Realtek RTL8168/8111 (r8169) Ethernet controllers from entering PCIe D3cold,
+# which can wedge the NIC on some Linux laptops with:
+#   "r8169: Unable to change power state from D3cold to D0, device inaccessible"
+#
+# Install with:
+#   sudo cp troubleshooting/50-r8169-pm.rules /etc/udev/rules.d/
+# Then reboot.
+ACTION=="add", SUBSYSTEM=="pci", ATTR{vendor}=="0x10ec", ATTR{device}=="0x8168", ATTR{power/control}="on", ATTR{d3cold_allowed}="0"
