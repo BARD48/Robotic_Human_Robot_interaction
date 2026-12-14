@@ -8,3 +8,21 @@ config.env
 .DS_Store
 .vscode/
 .idea/
+
+# Downloaded model weights (run tools/fetch_models.sh)
+models/*.caffemodel
+models/*.onnx
+# ... except the YuNet rewritten for the robot's OpenCV 4.2 (0.3 MB; rebuilding it needs `pip install onnx`)
+!models/face_detection_yunet_2022mar_cv42.onnx
+
+# Offline wheels for the SD card (large; re-download per docs/KURULUM_PLANI.md)
+offline/
+
+# Participant data pulled from the robot (face sizes, encounter logs): never in git
+traces/
+*_traces.jsonl
+traces_*.jsonl
+face_gallery.json
+yield_history.json
+encounters.jsonl
+hri_yedek/

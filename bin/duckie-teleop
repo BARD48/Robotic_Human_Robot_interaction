@@ -15,15 +15,17 @@ BOT_USER="${BOT_USER:-duckie}"
 SSH_HOST="${SSH_HOST:-duckie}"
 PORT="${PORT:-8888}"
 URL="http://${BOT_IP}:${PORT}"
-REMOTE_SERVER="/home/${BOT_USER}/duckie_teleop_server.py"
+REMOTE_DIR="/home/${BOT_USER}/duckie_teleop"
 
+# Server + face detector + models. Installed copy (flat) first, then the repo layout.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -f "$HOME/.local/share/duckie-teleop/duckie_teleop_server.py" ]; then
-  LOCAL_SERVER="$HOME/.local/share/duckie-teleop/duckie_teleop_server.py"
+SHARE_DIR="$HOME/.local/share/duckie-teleop"
+if [ -f "${SHARE_DIR}/duckie_teleop_server.py" ]; then
+  LOCAL_PY_DIR="$SHARE_DIR"; LOCAL_MODEL_DIR="${SHARE_DIR}/models"
 elif [ -f "${SCRIPT_DIR}/../server/duckie_teleop_server.py" ]; then
-  LOCAL_SERVER="${SCRIPT_DIR}/../server/duckie_teleop_server.py"
+  LOCAL_PY_DIR="${SCRIPT_DIR}/../server"; LOCAL_MODEL_DIR="${SCRIPT_DIR}/../models"
 else
-  LOCAL_SERVER=""
+  LOCAL_PY_DIR=""; LOCAL_MODEL_DIR=""
 fi
 
 NO_BROWSER=0
@@ -153,11 +155,17 @@ do_start() {
     echo "[3/3] Teleop server is already running at ${URL}"
   else
     echo "[3/3] Starting ROS & teleop server on Duckiebot..."
-    if [ -n "$LOCAL_SERVER" ] && [ -f "$LOCAL_SERVER" ]; then
-      scp_cmd "$LOCAL_SERVER" "$REMOTE_SERVER"
+    if [ -n "$LOCAL_PY_DIR" ]; then
+      ssh_cmd "mkdir -p ${REMOTE_DIR}/models"
+      for f in duckie_teleop_server.py face_detection.py face_identity.py; do
+        if [ -f "${LOCAL_PY_DIR}/$f" ]; then scp_cmd "${LOCAL_PY_DIR}/$f" "${REMOTE_DIR}/$f"; fi
+      done
+      for f in "${LOCAL_MODEL_DIR}"/*; do
+        if [ -f "$f" ]; then scp_cmd "$f" "${REMOTE_DIR}/models/$(basename "$f")"; fi
+      done
     fi
 
-    ssh_cmd "TELEOP_PORT=${PORT} REMOTE_SERVER=${REMOTE_SERVER} bash -s" <<'REMOTE_EOF'
+    ssh_cmd "TELEOP_PORT=${PORT} REMOTE_DIR=${REMOTE_DIR} bash -s" <<'REMOTE_EOF'
 set -e
 NEED_WAIT=0
 for c in ros duckiebot-interface; do
@@ -169,12 +177,13 @@ done
 if [ "$NEED_WAIT" = "1" ]; then
   sleep 6
 fi
-docker cp "$REMOTE_SERVER" duckiebot-interface:/tmp/duckie_teleop_server.py
+docker exec duckiebot-interface mkdir -p /tmp/duckie_teleop
+docker cp "${REMOTE_DIR}/." duckiebot-interface:/tmp/duckie_teleop/
 docker exec -d -e "TELEOP_PORT=${TELEOP_PORT}" duckiebot-interface bash -lc '
   source /opt/ros/noetic/setup.bash
   [ -f /code/catkin_ws/devel/setup.bash ] && source /code/catkin_ws/devel/setup.bash
   [ -f /environment.sh ] && source /environment.sh 2>/dev/null || true
-  exec python3 /tmp/duckie_teleop_server.py > /tmp/duckie_teleop.log 2>&1
+  exec python3 /tmp/duckie_teleop/duckie_teleop_server.py > /tmp/duckie_teleop.log 2>&1
 '
 REMOTE_EOF
 
@@ -202,7 +211,7 @@ REMOTE_EOF
 do_stop() {
   if ping -c 1 -W 1 "$BOT_IP" >/dev/null 2>&1; then
     echo "Stopping teleop server on Duckiebot..."
-    ssh_cmd 'docker exec duckiebot-interface pkill -f "^python3 /tmp/duckie_teleop_server.py" || true'
+    ssh_cmd 'docker exec duckiebot-interface pkill -f "python3 /tmp/duckie_teleop.*server.py" || true'
     if [ "$STOP_ALL" = "1" ]; then
       echo "Stopping ros and duckiebot-interface containers..."
       ssh_cmd 'docker stop duckiebot-interface ros >/dev/null || true'

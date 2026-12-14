@@ -1,0 +1,24 @@
+# NetworkManager keyfile (NM 1.10, Ubuntu 18.04) installed by prepare_image.sh as
+# /etc/NetworkManager/system-connections/hri-ethernet (root, 0600).
+# Gives the robot's Ethernet a fixed address for the laptop link (laptop: 192.168.77.1/24).
+# never-default: Wi-Fi keeps the default route and internet. Delete the file to undo.
+[connection]
+id=hri-ethernet
+uuid=56eab14f-7086-4c2f-8c52-b46e120efc2a
+type=ethernet
+interface-name=eth0
+autoconnect=true
+autoconnect-priority=10
+permissions=
+
+[ethernet]
+
+[ipv4]
+method=manual
+address1=192.168.77.2/24
+never-default=true
+may-fail=true
+dns-search=
+
+[ipv6]
+method=ignore

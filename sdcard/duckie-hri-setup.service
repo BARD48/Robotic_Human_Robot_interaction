@@ -1,0 +1,12 @@
+[Unit]
+Description=HRI project setup: copy teleop/face/self-test into duckiebot-interface, start teleop
+After=docker.service network.target
+Wants=docker.service
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /home/duckie/duckie_teleop/hri-setup.sh
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,7 @@
+*.sh text eol=lf
+*.py text eol=lf
+bin/* text eol=lf
+*.prototxt text eol=lf
+sdcard/* text eol=lf
+sdcard/*.ps1 text eol=crlf
+*.caffemodel binary
