@@ -87,6 +87,12 @@ FACE_GALLERY = os.environ.get("FACE_GALLERY")  # default: /data/hri/face_gallery
 FACE_DISPLAY = os.environ.get("FACE_DISPLAY", "1") == "1"
 DISPLAY_Z = 200     # above the display's own home-page text
 DISPLAY_TTL_S = 2   # the screen drops our frame by itself this long after the last one
+# A page of its own on the OLED with the web UI's address and a QR code for it (link_display.py),
+# redrawn when the address changes. The robot's button steps to it. LINK_DISPLAY=0: off.
+LINK_DISPLAY = os.environ.get("LINK_DISPLAY", "1") == "1"
+LINK_PAGE = 5       # after the driver's home (0), robot info (1) and ToF (2) pages
+LINK_Z = 250        # above the header icons (Z_SYSTEM 200), on this page only
+LINK_TTL_S = 8      # republished every 2 s: the page goes away by itself if the server stops
 CORRIDOR_MIN_M, CORRIDOR_MAX_M = 0.5, 3.0  # corridor mode: there and back over this length
 # Battery + system info come from Duckietown's device-health container (host network, port 8085).
 HEALTH_URL = os.environ.get("HEALTH_URL", "http://127.0.0.1:8085/")
@@ -97,645 +103,835 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f3f5fa">
+<meta name="theme-color" content="#0b0d10">
+<meta name="color-scheme" content="dark">
 <title>Duckiebot Teleop</title>
 <style>
-  /* Light theme: every colour, radius and shadow the page and its canvases use. */
+  /* ===== Design tokens: dark robotics console. Every colour, size and radius the page and its canvases use.
+     The canvases read --muted, --border, --border-strong, --text, --accent, --ok, --danger, --bg,
+     --screen-text and --on-bright from here (getComputedStyle). Fonts: system stack only, the robot's
+     own hotspot has no internet. */
   :root {
-    --bg: #f3f5fa;
-    --card: #ffffff;
-    --inset: #f7f9fc;
-    --border: #e2e7ef;
-    --border-strong: #c9d2df;
-    --text: #1e293b;
-    --muted: #64748b;
-    --accent: #2f6fed;
-    --accent-active: #1f56c9;
-    --accent-soft: #e8f0fe;
-    --brand: #ffc531;
-    --danger: #dc2626;
-    --danger-active: #b91c1c;
-    --ok: #15803d;  /* white text on it stays readable (Good label) */
+    color-scheme: dark;
+    /* surfaces */
+    --bg: #0b0d10;
+    --sidebar: #0e1115;
+    --card: #13171c;
+    --inset: #191e24;
+    --raised: #20262e;
+    --border: #232a32;
+    --border-strong: #343d48;
+    /* text */
+    --text: #e7ebf0;
+    --muted: #8d98a6;
     --on-accent: #ffffff;
-    --screen: #111827;
+    --on-bright: #0b0d10;          /* text on the bright person colours (camera labels) */
+    /* accent: lines and text on dark / solid fills with white text */
+    --accent: #5b9dff;
+    --accent-fill: #2563eb;
+    --accent-active: #1d4ed8;
+    --accent-soft: rgba(91, 157, 255, 0.12);
+    --accent-line: rgba(91, 157, 255, 0.5);
+    /* status: text on dark / solid fill with white text (>= 4.5:1) / tint */
+    --ok: #3ecf8e;
+    --ok-fill: #15803d;
+    --ok-soft: rgba(62, 207, 142, 0.12);
+    --warn: #f5b342;
+    --warn-fill: #b45309;
+    --warn-soft: rgba(245, 179, 66, 0.12);
+    --danger: #f87171;
+    --danger-fill: #dc2626;
+    --danger-active: #b91c1c;
+    --danger-soft: rgba(248, 113, 113, 0.12);
+    --ok-line: rgba(62, 207, 142, 0.4);       /* borders of good / bad / mixed items */
+    --danger-line: rgba(248, 113, 113, 0.45);
+    --warn-line: rgba(245, 179, 66, 0.4);
+    --danger-glow: rgba(220, 38, 38, 0.22);   /* the ring around the status-bar STOP */
+    --border-hover: #3f4955;
+    --stop-kbd-bg: rgba(0, 0, 0, 0.22);       /* keycap on the red STOP */
+    --stop-kbd-border: rgba(255, 255, 255, 0.35);
+    --placeholder: var(--muted);
+    --topbar-bg: rgba(11, 13, 16, 0.9);       /* --bg, see-through under the blur */
+    --appbar-bg: rgba(14, 17, 21, 0.96);      /* --sidebar, the phone app bar */
+    --brand: #ffc531;
+    --on-brand: #1a1400;
+    /* LED preview: off, red, blue */
+    --led-off: #252c35;
+    --led-off-border: #3a4450;
+    --led-red: #ef4444;
+    --led-red-glow: rgba(239, 68, 68, 0.85);
+    --led-blue: #3b82f6;
+    --led-blue-glow: rgba(59, 130, 246, 0.85);
+    /* camera and operator screen */
+    --screen: #050607;
     --screen-text: #cbd5e1;
-    --screen-raised: #1f2937;   /* boxes on the dark screen (operator mode) */
-    --screen-border: #334155;
-    --screen-ok: #86efac;       /* light tones readable on the dark screen */
+    --screen-raised: #161b21;
+    --screen-border: #2a323c;
+    --screen-ok: #86efac;
     --screen-danger: #fca5a5;
     --screen-accent: #93c5fd;
-    --shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 4px 16px rgba(16, 24, 40, 0.06);
-    --shadow-stop: 0 4px 14px rgba(220, 38, 38, 0.28);
-    --radius: 16px;
-    --radius-sm: 12px;
-    --tap: 44px;
-    --nav-h: 66px;
+    /* type */
+    --font: "Fira Sans", "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: "Fira Code", "JetBrains Mono", "Cascadia Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --fs-2xs: 0.6875rem;  /* 11: compact labels only (phone app bar, keycaps, operator steps) */
+    --fs-xs: 0.75rem;     /* 12 */
+    --fs-sm: 0.8125rem;   /* 13 */
+    --fs-md: 0.875rem;    /* 14 */
+    --fs-base: 1rem;      /* 16: inputs, so phones do not zoom */
+    --fs-lg: 1.125rem;    /* 18 */
+    /* spacing: 4 px base */
+    --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px; --s8: 32px;
+    --radius: 10px;
+    --radius-sm: 6px;
+    --radius-xs: 4px;
+    --tap: 40px;
+    --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    --sidebar-w: 224px;
+    --nav-h: 64px;
+    --ease: cubic-bezier(0.2, 0, 0, 1);
   }
+  @media (pointer: coarse) { :root { --tap: 44px; } }
+
   * { box-sizing: border-box; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
   html { -webkit-text-size-adjust: 100%; }
   body {
     margin: 0;
-    padding: 20px 16px 32px;
-    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    line-height: 1.4;
+    font-family: var(--font);
+    font-size: var(--fs-md);
+    line-height: 1.5;
     background: var(--bg);
     color: var(--text);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
     min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
   }
-  .container {
-    width: 100%;
-    max-width: 880px;
+  h1, h2, h3 { margin: 0; }
+  .ico { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  [hidden] { display: none !important; }  /* the script hides rows with the attribute; no class may override it */
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  /* ===== App shell: sidebar navigation, sticky status bar, content. */
+  .app { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); min-height: 100vh; }
+  .sidebar {
+    position: sticky;
+    top: 0;
+    height: 100vh;
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: var(--s6);
+    padding: var(--s5) var(--s3);
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    z-index: 30;
   }
-
-  /* Header: brand on the left; battery, connection and a STOP that is there on every tab. */
-  header {
-    position: sticky;
-    top: 8px;
-    z-index: 20;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    justify-content: space-between;
-    align-items: center;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 10px 12px 10px 14px;
-    box-shadow: var(--shadow);
-  }
-  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .brand { display: flex; align-items: center; gap: var(--s3); padding: 0 var(--s2); min-width: 0; }
   .brand-mark {
-    width: 40px;
-    height: 40px;
+    width: 36px;
+    height: 36px;
     flex: none;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius);
     background: var(--brand);
-    color: var(--text);
+    color: var(--on-brand);
     display: grid;
     place-items: center;
   }
-  .brand-mark svg { width: 24px; height: 24px; }
-  header h1 { margin: 0; font-size: 1.1rem; font-weight: 700; line-height: 1.2; }
-  .brand-sub { display: block; font-size: 0.8rem; font-weight: 500; color: var(--muted); }
-  .header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 0.85rem;
-    font-weight: 500;
-    padding: 6px 12px;
-    border-radius: 999px;
-    background: var(--inset);
-    border: 1px solid var(--border);
-    white-space: nowrap;
-  }
-  .dot {
-    width: 9px;
-    height: 9px;
-    flex: none;
-    border-radius: 50%;
-    background: var(--muted);
-  }
-  .dot.ok { background: var(--ok); }
-  .dot.err { background: var(--danger); }
-
-  /* Tabs: a segmented bar under the header; on a phone, an app bar at the bottom. */
-  .tabs {
-    display: grid;
-    grid-template-columns: repeat(5, 1fr);
-    gap: 6px;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 6px;
-    box-shadow: var(--shadow);
-  }
+  .brand-mark svg { width: 22px; height: 22px; }
+  .brand-text { min-width: 0; }
+  .brand-name { display: block; font-size: var(--fs-md); font-weight: 600; line-height: 1.25; }
+  .brand-sub { display: block; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nav-label { padding: 0 var(--s3); font-size: var(--fs-xs); font-weight: 500; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; }
+  .tabs { display: flex; flex-direction: column; gap: var(--s1); margin-top: calc(-1 * var(--s4)); }
   .tab {
+    position: relative;
     display: flex;
     align-items: center;
-    justify-content: center;
-    gap: 8px;
+    gap: var(--s3);
     min-height: var(--tap);
+    padding: 0 var(--s3);
     background: transparent;
     color: var(--muted);
     border: 0;
     border-radius: var(--radius-sm);
-    padding: 8px;
     font: inherit;
-    font-weight: 600;
+    font-weight: 500;
+    text-align: left;
     cursor: pointer;
-    transition: background 0.12s, color 0.12s;
+    transition: background 0.15s var(--ease), color 0.15s var(--ease);
   }
-  .tab svg { width: 20px; height: 20px; flex: none; }
-  .tab:hover { color: var(--text); background: var(--inset); }
-  .tab[aria-selected="true"] { background: var(--accent-soft); color: var(--accent-active); }
-  .tab-panel { display: flex; flex-direction: column; gap: 16px; }
-  .tab-panel[hidden] { display: none; }
+  .tab svg { width: 18px; height: 18px; flex: none; }
+  .tab:hover { background: var(--inset); color: var(--text); }
+  .tab[aria-selected="true"] { background: var(--accent-soft); color: var(--text); }
+  .tab[aria-selected="true"] svg { color: var(--accent); }
+  .tab[aria-selected="true"]::before {
+    content: "";
+    position: absolute;
+    left: calc(-1 * var(--s3));
+    top: 9px;
+    bottom: 9px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--accent);
+  }
+  .sidebar-foot {
+    margin-top: auto;
+    padding: var(--s3);
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    display: flex;
+    flex-direction: column;
+    gap: var(--s2);
+    font-size: var(--fs-xs);
+    color: var(--muted);
+  }
+  .foot-title { display: flex; align-items: center; gap: var(--s2); font-weight: 600; color: var(--text); }
+  .foot-title .ico { width: 16px; height: 16px; color: var(--muted); }
+  .keys { display: grid; grid-template-columns: 92px 1fr; gap: var(--s2); margin: 0; align-items: center; }
+  .keys dt { display: flex; gap: 2px; }
+  .keys dd { margin: 0; }
 
-  /* Camera: a dark screen in a light page. */
+  .main { min-width: 0; display: flex; flex-direction: column; }
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: var(--s4);
+    min-height: 64px;
+    padding: var(--s3) var(--s6);
+    background: var(--topbar-bg);
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+  }
+  .page-title { min-width: 0; }
+  .page-title h1 { font-size: var(--fs-lg); font-weight: 600; line-height: 1.25; }
+  .page-title p { margin: 0; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .status-strip { display: flex; align-items: center; gap: var(--s2); margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s2);
+    min-height: 32px;
+    padding: 0 var(--s3);
+    font-size: var(--fs-sm);
+    font-weight: 500;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    white-space: nowrap;
+  }
+  .dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+  .dot.err { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
+  .dot.warn { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+  .dot.info { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+  .content { width: 100%; max-width: 1480px; padding: var(--s6); display: flex; flex-direction: column; gap: var(--s5); }
+  .offline-banner {
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+    padding: var(--s3) var(--s4);
+    background: var(--danger-soft);
+    border: 1px solid var(--danger-line);
+    border-radius: var(--radius);
+    font-size: var(--fs-md);
+  }
+  .offline-banner[hidden] { display: none; }
+  .offline-banner .ico { color: var(--danger); }
+  .offline-banner strong { display: block; }
+  .offline-banner span { color: var(--muted); }
+  .voice-banner { background: var(--accent-soft); border-color: var(--accent-line); flex-wrap: wrap; }
+  .voice-banner .ico { color: var(--accent); }
+  .voice-banner > div { flex: 1 1 240px; min-width: 0; }
+
+  /* ===== Layout inside a section. The camera moves into the .cam-slot of the section that shows it. */
+  .tab-panel { display: flex; flex-direction: column; gap: var(--s5); }
+  .tab-panel[hidden] { display: none; }
+  .split { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(340px, 1fr); gap: var(--s5); align-items: start; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s5); align-items: start; }
+  .col { display: flex; flex-direction: column; gap: var(--s5); min-width: 0; }
+  .cam-slot:empty { display: none; }
+
+  /* ===== Camera. */
   .camera-box {
     position: relative;
     background: var(--screen);
+    border: 1px solid var(--border);
     border-radius: var(--radius);
     overflow: hidden;
     aspect-ratio: 16 / 10;
     display: flex;
     align-items: center;
     justify-content: center;
-    box-shadow: var(--shadow);
   }
-  .camera-box img {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    display: block;
-  }
+  .camera-box img { width: 100%; height: 100%; object-fit: contain; display: block; }
   .camera-placeholder {
     position: absolute;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--s2);
     color: var(--screen-text);
-    font-size: 0.95rem;
+    font-size: var(--fs-md);
     pointer-events: none;
   }
-  .camera-overlay {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-  }
+  .camera-placeholder .ico { width: 28px; height: 28px; color: var(--muted); }
+  .camera-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 
-  /* Stat boxes. */
-  .hud {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 12px;
-  }
-  .stat {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    padding: 12px 14px;
-    min-width: 0;
-  }
-  .stat .label { font-size: 0.75rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
-  .stat .value { font-size: 1.2rem; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-  .stat .value.ok { color: var(--ok); }
-  .stat .value.err { color: var(--danger); }
-
-  /* Cards. */
+  /* ===== Cards. */
   .controls-card {
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    padding: 20px;
+    padding: var(--s5);
     display: flex;
-    flex-wrap: wrap;
-    gap: 24px;
-    align-items: center;
-    justify-content: space-around;
-    box-shadow: var(--shadow);
+    flex-direction: column;
+    gap: var(--s4);
+    min-width: 0;
   }
-  .faceid-card, .sys-card, .map-card, .route-card { flex-direction: column; align-items: stretch; gap: 16px; }
-  .sys-card .stat, .map-card .stat { background: var(--inset); }  /* boxes inside a card: the inset fill */
-  .card-title { font-size: 1rem; font-weight: 700; align-items: center; gap: 10px; }
-  .card-title strong {
-    font-size: 0.8rem;
-    font-weight: 600;
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s3);
+    padding-bottom: var(--s3);
+    margin-bottom: calc(-1 * var(--s1));
+    border-bottom: 1px solid var(--border);
+  }
+  .card-title { display: flex; align-items: center; gap: var(--s2); font-size: var(--fs-base); font-weight: 600; line-height: 1.3; min-width: 0; }
+  .card-title .ico { color: var(--muted); }
+  .pill {
+    flex: none;
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--mono);
+    font-size: var(--fs-xs);
+    font-weight: 500;
     color: var(--muted);
     background: var(--inset);
     border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 3px 10px;
-    white-space: nowrap;
+    border-radius: var(--radius-xs);
+    padding: 2px var(--s2);
   }
 
-  /* Buttons. */
+  /* Stat boxes: label, value (mono), an optional meter along the bottom from real values (data-meter). */
+  .hud { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s3); }
+  .stat {
+    position: relative;
+    overflow: hidden;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: var(--s3) var(--s4);
+    min-width: 0;
+  }
+  .controls-card .stat { background: var(--inset); }
+  .controls-card { container-type: inline-size; }
+  @container (max-width: 560px) { .hud { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .stat .label { font-size: var(--fs-xs); font-weight: 500; color: var(--muted); letter-spacing: 0.04em; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stat .value { font-family: var(--mono); font-size: var(--fs-lg); font-weight: 500; margin-top: 2px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; line-height: 1.35; }
+  .stat .value.ok { color: var(--ok); }
+  .stat .value.err { color: var(--danger); }
+  .stat[data-meter]::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 3px;
+    width: calc(var(--pct, 0) * 1%);
+    background: var(--accent);
+    transition: width 0.3s var(--ease);
+  }
+  .stat[data-meter].is-err::after { background: var(--danger); }
+
+  /* ===== Buttons. .active = selected / on (toggles, segmented choices); pressed drive keys fill solid. */
   .btn {
     min-height: var(--tap);
-    background: var(--card);
+    padding: 0 var(--s4);
+    background: var(--inset);
     color: var(--text);
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-sm);
     font: inherit;
-    font-size: 0.95rem;
-    font-weight: 600;
+    font-size: var(--fs-md);
+    font-weight: 500;
+    line-height: 1.25;
+    text-align: center;
     cursor: pointer;
-    display: flex;
+    display: inline-flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    transition: background 0.1s, border-color 0.1s, color 0.1s, transform 0.05s;
+    gap: 2px;
+    transition: background 0.15s var(--ease), border-color 0.15s var(--ease), color 0.15s var(--ease), transform 0.08s;
     touch-action: none;
   }
-  .btn:hover { background: var(--inset); }
+  .btn:hover { background: var(--raised); border-color: var(--border-hover); }
   a.btn { text-decoration: none; }
-  .btn small { font-size: 0.75rem; color: var(--muted); font-weight: 500; }
-  .btn.active, .btn:active {
-    background: var(--accent);
-    border-color: var(--accent);
+  .btn small { font-size: var(--fs-xs); color: var(--muted); font-weight: 400; }
+  .btn.active { background: var(--accent-soft); border-color: var(--accent-line); color: var(--text); }
+  .btn.active small { color: var(--accent); }
+  .btn:active, .dpad .btn.active, .op-pad .btn.active {
+    background: var(--accent-fill);
+    border-color: var(--accent-fill);
     color: var(--on-accent);
-    transform: scale(0.97);
+    transform: scale(0.98);
   }
-  .btn.active small, .btn:active small { color: var(--on-accent); }
-  .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-  .btn-primary:hover { background: var(--accent-active); }
+  .btn:active small, .dpad .btn.active small, .op-pad .btn.active small { color: var(--on-accent); }
+  .btn-primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
+  .btn-primary:hover { background: var(--accent-active); border-color: var(--accent-active); }
   .btn-stop {
-    background: var(--danger);
-    border-color: var(--danger);
+    flex-direction: row;
+    gap: var(--s2);
+    background: var(--danger-fill);
+    border-color: var(--danger-fill);
     color: var(--on-accent);
-    padding: 14px 24px;
-    font-size: 1rem;
-    letter-spacing: 0.04em;
-    width: 100%;
-    box-shadow: var(--shadow-stop);
+    font-weight: 700;
+    letter-spacing: 0.06em;
   }
-  .btn-stop:hover { background: var(--danger-active); }
-  .btn-stop:active, .btn-stop.active { background: var(--danger-active); border-color: var(--danger-active); }
-  .btn:disabled, .faceid-row input:disabled { opacity: 0.5; cursor: not-allowed; }
-  .btn:disabled:hover { background: var(--card); }
-  .btn-primary:disabled:hover { background: var(--accent); }
-  .btn:focus-visible, .tab:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  header .btn-stop { width: auto; padding: 8px 18px; font-size: 0.95rem; }
-  .btn-row { display: flex; gap: 10px; flex-wrap: wrap; }
-  .btn-row .btn, .faceid-row .btn { padding: 10px 18px; }
+  .btn-stop:hover, .btn-stop:active, .btn-stop.active { background: var(--danger-active); border-color: var(--danger-active); color: var(--on-accent); }
+  .btn-stop kbd { background: var(--stop-kbd-bg); border-color: var(--stop-kbd-border); color: var(--on-accent); }
+  .btn-stop small { color: var(--on-accent); }
+  .btn:disabled, .faceid-row input:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn:disabled:hover { background: var(--inset); border-color: var(--border-strong); }
+  .btn-primary:disabled:hover { background: var(--accent-fill); border-color: var(--accent-fill); }
+  .btn:focus-visible, .tab:focus-visible, input:focus-visible, select:focus-visible, .m-toast:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .btn-row { display: flex; gap: var(--s2); flex-wrap: wrap; }
   .btn-row .spacer { flex: 1; }
+  .btn-row.center { align-items: center; }
+  .inline-label { font-size: var(--fs-sm); font-weight: 500; color: var(--muted); }
+  /* The emergency stop in the status bar: the one red control that is there on every section. */
+  .estop { min-height: 44px; padding: 0 var(--s5); font-size: var(--fs-md); box-shadow: 0 0 0 3px var(--danger-glow); }
+  .estop .ico { width: 20px; height: 20px; }
+  .stop-wide { width: 100%; min-height: 48px; font-size: var(--fs-base); }
 
-  /* Driving. */
-  .dpad {
-    display: grid;
-    grid-template-columns: repeat(3, 84px);
-    grid-template-rows: repeat(2, 76px);
-    gap: 10px;
-  }
-  .dpad .btn { font-size: 1.3rem; border-radius: var(--radius); }
-  .side-panel {
-    flex: 1;
-    min-width: 240px;
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-  }
-  .slider-row { display: flex; flex-direction: column; gap: 8px; }
-  .slider-row label, .slider-row .row-title { display: flex; justify-content: space-between; font-size: 0.9rem; }
-  .slider-row label.card-title, .slider-row .row-title.card-title { font-size: 1rem; }
-  .slider-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-  input[type=range] { width: 100%; height: 28px; margin: 0; accent-color: var(--accent); cursor: pointer; }
-  .hints {
-    font-size: 0.85rem;
-    color: var(--muted);
-    line-height: 1.55;
-  }
+  /* ===== Manual drive. */
+  .dpad { display: grid; grid-template-columns: repeat(3, 76px); grid-template-rows: repeat(2, 68px); gap: var(--s2); justify-content: center; }
+  .dpad .btn, .op-pad .btn { border-radius: var(--radius); }
+  .dpad .btn .ico, .op-pad .btn .ico { width: 24px; height: 24px; }
+  .slider-row { display: flex; flex-direction: column; gap: var(--s2); }
+  .slider-row label, .slider-row .row-title { display: flex; justify-content: space-between; align-items: baseline; font-size: var(--fs-md); color: var(--muted); }
+  .slider-row label strong, .slider-row .row-title strong { font-family: var(--mono); font-weight: 500; color: var(--text); }
+  .slider-pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s4); }
+  input[type=range] { width: 100%; height: 28px; margin: 0; accent-color: var(--accent-fill); cursor: pointer; }
+  .hints { font-size: var(--fs-sm); color: var(--muted); line-height: 1.6; }
   .hints.err { color: var(--danger); }
+  .hints b { color: var(--text); font-weight: 600; }
   kbd {
+    display: inline-block;
+    min-width: 20px;
     background: var(--inset);
     border: 1px solid var(--border-strong);
     border-bottom-width: 2px;
-    border-radius: 5px;
-    padding: 0 5px;
-    font: inherit;
-    font-size: 0.78rem;
-    font-weight: 600;
+    border-radius: var(--radius-xs);
+    padding: 0 var(--s1);
+    font-family: var(--mono);
+    font-size: var(--fs-2xs);
+    font-weight: 500;
+    line-height: 1.6;
+    text-align: center;
     color: var(--text);
   }
 
-  /* Text input and chips. */
-  .faceid-row { display: flex; gap: 10px; }
+  /* ===== Fields. */
+  .field { display: flex; flex-direction: column; gap: var(--s2); }
+  .field-label { font-size: var(--fs-sm); font-weight: 500; color: var(--muted); }
+  .faceid-row { display: flex; gap: var(--s2); }
   .faceid-row input[type=text] {
     flex: 1;
     min-width: 0;
     min-height: var(--tap);
-    background: var(--inset);
+    background: var(--bg);
     color: var(--text);
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-sm);
-    padding: 10px 14px;
+    padding: 0 var(--s3);
     font: inherit;
-    font-size: 1rem;  /* 16px: phones do not zoom into the field */
+    font-size: var(--fs-base);
     user-select: text;
     -webkit-user-select: text;
+    transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
   }
-  .faceid-row input[type=text]:focus { background: var(--card); border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
-  .faceid-list { display: flex; flex-wrap: wrap; gap: 8px; }
-  .faceid-list .btn { min-width: 28px; min-height: 28px; padding: 0 8px; font-size: 0.85rem; border-radius: 999px; }
+  .faceid-row input[type=text]::placeholder { color: var(--placeholder); }
+  .faceid-row input[type=text]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  /* Chip lists (enrolled faces, saved routes): built by the script as .badge > .dot, text, .btn */
+  .faceid-list { display: flex; flex-wrap: wrap; gap: var(--s2); }
+  .faceid-list .badge { background: var(--inset); padding-right: var(--s1); min-height: 36px; }
+  .faceid-list .btn { min-width: 28px; min-height: 28px; padding: 0 var(--s2); font-size: var(--fs-sm); background: var(--card); }
+  .faceid-list .btn .ico { width: 16px; height: 16px; }
   .tag-good { color: var(--ok); font-weight: 600; }
   .tag-bad { color: var(--danger); font-weight: 600; }
+  .tag-mixed { color: var(--warn); font-weight: 600; }
+  .tag-new { color: var(--muted); font-weight: 600; }
 
   /* Who goes first: one row per participant, their last 5 encounter scores as buttons. */
-  .hri-people { display: flex; flex-direction: column; gap: 8px; }
+  .hri-people { display: flex; flex-direction: column; gap: var(--s2); }
   .hri-person {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px 10px;
-    padding: 10px 12px;
+    gap: var(--s2) var(--s3);
+    padding: var(--s3);
     background: var(--inset);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
   }
-  .hri-person .hri-score { margin-left: auto; font-size: 0.85rem; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .hri-slots { display: flex; gap: 6px; flex-basis: 100%; }
-  .hri-slots .btn { min-width: 44px; min-height: 36px; padding: 0 8px; font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+  .hri-person .badge { background: var(--card); }
+  .hri-person .hri-score { margin-left: auto; font-family: var(--mono); font-size: var(--fs-sm); font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .hri-person .hri-score.tag-good { color: var(--ok); }
+  .hri-person .hri-score.tag-bad { color: var(--danger); }
+  .hri-slots { display: flex; gap: var(--s2); flex-basis: 100%; }
+  .hri-slots .btn { min-width: 44px; min-height: 36px; padding: 0 var(--s2); font-family: var(--mono); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; background: var(--card); }
   .hri-slots .btn.empty { color: var(--muted); border-style: dashed; }
-  .hri-log { margin: 0; padding-left: 20px; }
+  .hri-slots .btn.tag-good { border-color: var(--ok-line); }
+  .hri-slots .btn.tag-bad { border-color: var(--danger-line); }
+  .hri-log { margin: 0; padding-left: var(--s5); }
 
-  /* Mission tab: LED headlight preview, step-by-step test lab, editable config grid. */
+  /* ===== Mission: LED preview, groups, config grid. */
   .led-bar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+    gap: var(--s3) var(--s4);
     flex-wrap: wrap;
-    padding: 10px 14px;
+    padding: var(--s3) var(--s4);
     background: var(--inset);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
   }
-  .led-dots { display: flex; align-items: center; gap: 10px; }
+  .led-bar .hints { margin-left: auto; font-family: var(--mono); font-size: var(--fs-xs); }
+  .led-dots { display: flex; align-items: center; gap: var(--s2); }
   .led-dot {
-    width: 18px;
-    height: 18px;
+    width: 16px;
+    height: 16px;
     border-radius: 50%;
-    background: #cbd5e1;
-    border: 2px solid #94a3b8;
+    background: var(--led-off);
+    border: 2px solid var(--led-off-border);
     transition: background 0.08s, box-shadow 0.08s;
   }
-  .led-dot.red { background: #ef4444; border-color: #b91c1c; box-shadow: 0 0 12px rgba(239, 68, 68, 0.85); }
-  .led-dot.blue { background: #3b82f6; border-color: #1d4ed8; box-shadow: 0 0 12px rgba(59, 130, 246, 0.85); }
-  .tag-mixed { color: #b45309; font-weight: 600; }
-  .tag-new { color: var(--muted); font-weight: 600; }
-  .mission-group { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
-  .mission-group-title { font-size: 0.82rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-  .cfg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 10px 12px; }
+  .led-dot.red { background: var(--led-red); border-color: var(--screen-danger); box-shadow: 0 0 12px var(--led-red-glow); }
+  .led-dot.blue { background: var(--led-blue); border-color: var(--screen-accent); box-shadow: 0 0 12px var(--led-blue-glow); }
+  .mission-group { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: 1px solid var(--border); }
+  .mission-group-title { font-size: var(--fs-xs); font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+  .cfg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--s3); }
   .cfg-field {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    padding: 8px 10px;
+    gap: var(--s2);
+    padding: var(--s3);
     background: var(--inset);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
   }
-  .cfg-field label { font-size: 0.78rem; font-weight: 600; color: var(--muted); }
+  .cfg-field label { font-size: var(--fs-xs); font-weight: 500; color: var(--muted); line-height: 1.4; }
   .cfg-field input[type=number], .cfg-field select, .mission-select {
     width: 100%;
-    min-height: 36px;
-    background: var(--card);
+    min-height: var(--tap);
+    background: var(--bg);
     color: var(--text);
     border: 1px solid var(--border-strong);
-    border-radius: 8px;
-    padding: 6px 10px;
-    font: inherit;
-    font-size: 0.95rem;
+    border-radius: var(--radius-sm);
+    padding: 0 var(--s3);
+    font-family: var(--mono);
+    font-size: var(--fs-md);
     user-select: text;
     -webkit-user-select: text;
   }
-  .cfg-check { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; }
-  .cfg-check input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); cursor: pointer; }
-  .mission-select { width: auto; min-width: 130px; min-height: var(--tap); }
+  .cfg-field input[type=number]:focus, .cfg-field select:focus, .mission-select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .cfg-check { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: var(--s2); }
+  .cfg-check input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent-fill); cursor: pointer; }
+  .mission-select { width: auto; min-width: 140px; min-height: var(--tap); font-family: var(--font); }
+  .cfg-field.changed { border-color: var(--warn-line); }
+  .cfg-name { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s2); }
+  .cfg-name span { font-family: var(--mono); font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+  .cfg-field label.cfg-name { font-size: var(--fs-sm); }
+  .cfg-help { font-size: var(--fs-xs); color: var(--muted); line-height: 1.5; }
+  .cfg-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(440px, 100%), 1fr)); gap: var(--s5); align-items: start; }
+  .cfg-actions { position: sticky; bottom: var(--s4); z-index: 5; box-shadow: var(--shadow); }
+
+  /* Mission plan: route, where the robot stops, human detection; a to-scale sketch of the run. */
+  .plan { display: flex; flex-direction: column; gap: var(--s3); }
+  .plan-select { width: 100%; }
+  .plan-map { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+  .plan-map svg { display: block; width: 100%; }
+  .plan-fix { margin-top: var(--s2); }
+  .pm-axis { stroke: var(--border-strong); stroke-width: 2; }
+  .pm-tick { fill: var(--muted); font-family: var(--mono); font-size: var(--fs-xs); }
+  .pm-msg { fill: var(--muted); font-size: var(--fs-sm); }
+  .pm-zone { fill: var(--accent-soft); stroke: var(--accent-line); }
+  .pm-zone-label { fill: var(--accent); font-size: var(--fs-xs); }
+  .pm-robot { fill: var(--accent); }
+  .pm-stop { stroke: var(--ok); fill: var(--ok); stroke-width: 2; }
+  .pm-end { fill: none; stroke: var(--ok); stroke-width: 2; }
+  .pm-stop-label { fill: var(--ok); font-size: var(--fs-xs); font-weight: 600; }
+  .pm-person { fill: var(--warn); stroke: var(--warn); stroke-width: 2; }
+  .pm-person-label { fill: var(--warn); font-size: var(--fs-xs); font-weight: 600; }
+  .pm-route { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
+  .pm-back { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 4 4; }
 
   /* Mission live flow: "now" banner, 7-step encounter tracker, notification feed and toasts.
-     Tones: good/ok = --ok, bad = --danger, mixed/warn = the .tag-mixed amber, info = --accent. */
+     Tones: good/ok = --ok, bad = --danger, mixed/warn = --warn, info = --accent. */
   .m-now {
-    padding: 14px 16px;
+    padding: var(--s3) var(--s4);
     background: var(--inset);
     border: 1px solid var(--border);
-    border-left: 5px solid var(--border-strong);
+    border-left: 3px solid var(--border-strong);
     border-radius: var(--radius-sm);
   }
-  .m-now-title { font-size: 1.1rem; font-weight: 700; }
-  .m-now-text { font-size: 0.85rem; color: var(--muted); margin-top: 2px; line-height: 1.55; }
-  .m-now[data-level="warn"], .m-now[data-level="mixed"] { border-left-color: #b45309; background: color-mix(in srgb, #b45309 7%, var(--card)); }
-  .m-now[data-level="bad"] { border-left-color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, var(--card)); }
-  .m-now[data-level="good"], .m-now[data-level="ok"] { border-left-color: var(--ok); background: color-mix(in srgb, var(--ok) 7%, var(--card)); }
+  .m-now-title { font-size: var(--fs-base); font-weight: 600; }
+  .m-now-text { font-size: var(--fs-sm); color: var(--muted); margin-top: 2px; line-height: 1.6; }
+  .m-now[data-level="warn"], .m-now[data-level="mixed"] { border-left-color: var(--warn); background: var(--warn-soft); }
+  .m-now[data-level="bad"] { border-left-color: var(--danger); background: var(--danger-soft); }
+  .m-now[data-level="good"], .m-now[data-level="ok"] { border-left-color: var(--ok); background: var(--ok-soft); }
   .m-now[data-level="info"] { border-left-color: var(--accent); background: var(--accent-soft); }
-  .m-progress-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 0.85rem; }
-  .m-progress-text { font-weight: 600; }
-  .m-progress-count { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
-  .m-progress-wrap { display: flex; flex-direction: column; gap: 6px; }
-  .m-progress { height: 8px; background: var(--inset); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
-  .m-progress span { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 999px; transition: width 0.3s; }
+  .m-progress-wrap { display: flex; flex-direction: column; gap: var(--s2); }
+  .m-progress-row { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s3); font-size: var(--fs-sm); }
+  .m-progress-text { font-weight: 500; }
+  .m-progress-count { font-family: var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+  .m-progress { height: 6px; background: var(--inset); border-radius: 999px; overflow: hidden; }
+  .m-progress span { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 999px; transition: width 0.3s var(--ease); }
   .m-progress.complete span { background: var(--ok); }
-  .m-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  .m-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }
   .m-step {
+    position: relative;
     display: grid;
-    grid-template-columns: 30px 1fr auto;
-    gap: 2px 12px;
+    grid-template-columns: 28px 1fr auto;
+    gap: 2px var(--s3);
     align-items: start;
-    padding: 10px 12px;
+    padding: var(--s3);
     background: var(--inset);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
   }
+  .m-step:not(:last-child)::after {  /* the line that joins one step to the next */
+    content: "";
+    position: absolute;
+    left: calc(var(--s3) + 13px);
+    top: 100%;
+    width: 2px;
+    height: calc(var(--s2) + 2px);
+    background: var(--border-strong);
+  }
+  .m-step.done:not(:last-child)::after { background: var(--ok-fill); }
   .m-step-ico {
     grid-row: span 2;
-    width: 30px;
-    height: 30px;
+    width: 28px;
+    height: 28px;
     border-radius: 50%;
     display: grid;
     place-items: center;
-    font-size: 0.85rem;
-    font-weight: 700;
+    font-family: var(--mono);
+    font-size: var(--fs-xs);
+    font-weight: 600;
     background: var(--card);
     border: 2px solid var(--border-strong);
     color: var(--muted);
   }
-  .m-step-title { font-size: 0.95rem; font-weight: 700; }
-  .m-step-time { font-size: 0.75rem; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .m-step-detail { grid-column: 2 / 4; font-size: 0.85rem; color: var(--muted); line-height: 1.55; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
-  /* not reached yet: muted words, never faded (faded muted text drops to ~2:1 contrast) */
-  .m-step.todo .m-step-title, .m-step.skip .m-step-title { color: var(--muted); }
+  .m-step-ico .ico { width: 14px; height: 14px; stroke-width: 3; }
+  .m-step-title { font-size: var(--fs-md); font-weight: 600; line-height: 1.75; }
+  .m-step-time { font-family: var(--mono); font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 2; }
+  .m-step-detail { grid-column: 2 / 4; font-size: var(--fs-sm); color: var(--muted); line-height: 1.6; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
+  /* not reached yet: muted words, never faded (faded muted text loses its contrast) */
+  .m-step.todo .m-step-title, .m-step.skip .m-step-title { color: var(--muted); font-weight: 500; }
   .m-step.skip { border-style: dashed; }
-  .m-step.active { background: var(--accent-soft); border-color: var(--accent); }
+  .m-step.active { background: var(--accent-soft); border-color: var(--accent-line); }
   .m-step.active .m-step-ico { border-color: var(--accent); color: var(--accent); animation: m-pulse 1.2s ease-in-out infinite; }
   .m-step.active .m-step-detail { color: var(--text); }
-  .m-step.done .m-step-ico { background: var(--ok); border-color: var(--ok); color: var(--on-accent); }
-  .m-step.done.tone-bad .m-step-ico { background: var(--danger); border-color: var(--danger); }
-  .m-step.done.tone-mixed .m-step-ico { background: #b45309; border-color: #b45309; }
-  .m-step.done.tone-bad { border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); }
-  .m-step.done.tone-good { border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); }
-  .m-step.done.tone-mixed { border-color: color-mix(in srgb, #b45309 35%, var(--border)); }
-  .m-verdict { font-size: 0.85rem; font-weight: 700; padding: 2px 10px; border-radius: 999px; background: var(--card); border: 1px solid currentColor; }
-  .m-mini { display: inline-flex; gap: 4px; }
+  .m-step.done .m-step-ico { background: var(--ok-fill); border-color: var(--ok-fill); color: var(--on-accent); }
+  .m-step.done.tone-bad .m-step-ico { background: var(--danger-fill); border-color: var(--danger-fill); }
+  .m-step.done.tone-mixed .m-step-ico { background: var(--warn-fill); border-color: var(--warn-fill); }
+  .m-step.done.tone-bad { border-color: var(--danger-line); }
+  .m-step.done.tone-good { border-color: var(--ok-line); }
+  .m-step.done.tone-mixed { border-color: var(--warn-line); }
+  .m-verdict { font-size: var(--fs-sm); font-weight: 600; padding: 1px var(--s2); border-radius: var(--radius-xs); background: var(--card); border: 1px solid currentColor; }
+  .m-mini { display: inline-flex; gap: var(--s1); }
   .m-mini span {
-    min-width: 44px;
-    min-height: 36px;
+    min-width: 40px;
+    min-height: 32px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: 2px 8px;
-    text-align: center;
-    font-size: 0.85rem;
-    font-weight: 600;
+    padding: 0 var(--s2);
+    font-family: var(--mono);
+    font-size: var(--fs-sm);
     font-variant-numeric: tabular-nums;
     background: var(--card);
     border: 1px solid var(--border-strong);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-xs);
   }
   .m-mini span.empty { color: var(--muted); border-style: dashed; }
-  @keyframes m-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 35%, transparent); } 50% { box-shadow: 0 0 0 6px transparent; } }
-  .m-feed { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 340px; overflow-y: auto; }
+  @keyframes m-pulse { 0%, 100% { box-shadow: 0 0 0 0 var(--accent-line); } 50% { box-shadow: 0 0 0 6px transparent; } }
+  .m-feed { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); max-height: 360px; overflow-y: auto; }
   .m-feed:empty { display: none; }
   .m-feed li, .m-toast {
     display: grid;
     grid-template-columns: 1fr auto;
-    gap: 2px 10px;
-    padding: 8px 12px;
+    gap: 2px var(--s3);
+    padding: var(--s2) var(--s3);
     background: var(--inset);
     border: 1px solid var(--border);
-    border-left: 5px solid var(--accent);
+    border-left: 3px solid var(--accent);
     border-radius: var(--radius-sm);
-    font-size: 0.85rem;
+    font-size: var(--fs-sm);
   }
-  .m-feed strong, .m-toast strong { font-size: 0.9rem; }
-  .m-feed time, .m-toast time { color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+  .m-feed strong, .m-toast strong { font-size: var(--fs-md); font-weight: 600; }
+  .m-feed time, .m-toast time { font-family: var(--mono); color: var(--muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
   .m-feed .m-ev-text, .m-toast .m-ev-text { grid-column: 1 / -1; color: var(--muted); line-height: 1.55; }
-  .m-feed li.lvl-warn, .m-feed li.lvl-mixed, .m-toast.lvl-warn, .m-toast.lvl-mixed { border-left-color: #b45309; }
+  .m-feed li.lvl-warn, .m-feed li.lvl-mixed, .m-toast.lvl-warn, .m-toast.lvl-mixed { border-left-color: var(--warn); }
   .m-feed li.lvl-bad, .m-toast.lvl-bad { border-left-color: var(--danger); }
   .m-feed li.lvl-good, .m-feed li.lvl-ok, .m-toast.lvl-good, .m-toast.lvl-ok { border-left-color: var(--ok); }
-  .m-toast:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .m-toasts {
     position: fixed;
-    right: 16px;
-    bottom: 16px;
+    right: var(--s4);
+    bottom: var(--s4);
     z-index: 60;  /* above the operator screen */
-    width: min(380px, calc(100vw - 32px));
+    width: min(380px, calc(100vw - var(--s8)));
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--s2);
     pointer-events: none;
   }
-  .m-toast { pointer-events: auto; cursor: pointer; color: var(--text); background: var(--card); box-shadow: var(--shadow); padding: 10px 14px; animation: m-in 0.18s ease-out; }
+  .m-toast { pointer-events: auto; cursor: pointer; color: var(--text); background: var(--raised); border-color: var(--border-strong); box-shadow: var(--shadow); padding: var(--s3) var(--s4); animation: m-in 0.2s var(--ease); }
   @keyframes m-in { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
-  /* Mission mode switch (also the motion test's expected-motion picker): a two/three-way segmented choice. */
-  .btn-row.m-mode { width: 100%; }  /* the card wraps its items: without a width the row is measured too narrow (as .map-box) */
-  .btn-row.m-mode .btn { flex: 1 1 0; min-width: 0; }  /* equal-width choices */
-  .btn-row.m-mode.m-four .btn { flex: 1 1 140px; }    /* four choices: one row on wide screens, 2x2 on a phone */
+  /* Segmented choice: mission mode, the motion test's expected motion, the energy profile. */
+  .btn-row.m-mode {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: var(--s1);
+    padding: var(--s1);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  .btn-row.m-mode .btn { min-height: 52px; min-width: 0; padding: var(--s2) var(--s3); background: transparent; border-color: transparent; }
+  .btn-row.m-mode .btn:hover { background: var(--inset); }
+  .btn-row.m-mode .btn.active { background: var(--raised); border-color: var(--accent-line); box-shadow: inset 0 -2px 0 var(--accent); }
+  .btn-row.m-mode .btn:active { background: var(--accent-fill); }
 
   /* Motion understanding test: live distance chart and the verdict rows. */
-  .p-chart { position: relative; height: 180px; background: var(--inset); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+  .p-chart { position: relative; height: 200px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
   .p-chart canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-  .p-result { display: grid; gap: 8px; }
+  .p-result { display: grid; gap: var(--s2); }
   .p-result[hidden] { display: none; }
   .p-row {
     display: grid;
     grid-template-columns: 1fr auto;
-    gap: 2px 10px;
-    padding: 8px 12px;
+    gap: 2px var(--s3);
+    padding: var(--s2) var(--s3);
     background: var(--inset);
     border: 1px solid var(--border);
-    border-left: 5px solid var(--border-strong);
+    border-left: 3px solid var(--border-strong);
     border-radius: var(--radius-sm);
-    font-size: 0.85rem;
+    font-size: var(--fs-sm);
   }
   .p-row.ok { border-left-color: var(--ok); }
   .p-row.no { border-left-color: var(--danger); }
-  .p-row strong { font-size: 0.95rem; }
-  .p-row .p-mark { font-size: 1.1rem; font-weight: 700; }
+  .p-row strong { font-size: var(--fs-md); }
+  .p-row .p-mark { font-size: var(--fs-md); font-weight: 600; }
   .p-row.ok .p-mark { color: var(--ok); }
   .p-row.no .p-mark { color: var(--danger); }
   .p-row .m-ev-text { grid-column: 1 / -1; color: var(--muted); line-height: 1.55; }
 
-  /* Operator mode: the camera full screen, the command on top, the controls at the bottom (dark "screen" colours). */
+  /* ===== Operator mode: the camera full screen, the command on top, the controls at the bottom. */
   .op-overlay {
     position: fixed;
     inset: 0;
     z-index: 50;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 10px;
+    gap: var(--s2);
+    padding: var(--s3);
     background: var(--screen);
     color: var(--screen-text);
   }
   .op-overlay[hidden] { display: none; }
-  .op-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
+  .op-top { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: stretch; }
   .op-cmd {
     flex: 1 1 420px;
     display: flex;
     align-items: center;
-    gap: 16px;
-    padding: 10px 16px;
-    border-radius: var(--radius-sm);
-    background: var(--ok);
+    gap: var(--s4);
+    padding: var(--s3) var(--s4);
+    border-radius: var(--radius);
+    background: var(--ok-fill);
     color: var(--on-accent);
   }
-  .op-cmd[data-cmd="stop"] { background: var(--danger); }
-  .op-cmd[data-cmd="slow"] { background: #b45309; }
+  .op-cmd[data-cmd="stop"] { background: var(--danger-fill); }
+  .op-cmd[data-cmd="slow"] { background: var(--warn-fill); }
   .op-cmd[data-cmd="off"] { background: var(--screen-border); }
-  .op-cmd-word { font-size: clamp(1.8rem, 5vw, 3rem); font-weight: 700; letter-spacing: 0.03em; line-height: 1; white-space: nowrap; }
+  .op-cmd[data-cmd="yield"] { background: var(--accent-fill); }
+  .op-cmd-word { font-size: clamp(1.8rem, 5vw, 3rem); font-weight: 700; letter-spacing: 0.04em; line-height: 1; white-space: nowrap; }
   .op-cmd-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .op-cmd-body strong { font-size: 1.1rem; }
-  .op-cmd-body span { font-size: 0.95rem; opacity: 0.95; }
+  .op-cmd-body strong { font-size: var(--fs-lg); }
+  .op-cmd-body span { font-size: var(--fs-md); }
   .op-led {
     flex: 0 1 300px;
     display: flex;
     align-items: center;
-    padding: 10px 14px;
-    border-radius: var(--radius-sm);
+    padding: var(--s3) var(--s4);
+    border-radius: var(--radius);
     border: 2px solid currentColor;
-    font-weight: 700;
+    font-weight: 600;
   }
   .op-led[hidden] { display: none; }
   .op-led.need-red { color: var(--screen-danger); }
   .op-led.need-blue { color: var(--screen-accent); }
   .op-led.done { color: var(--screen-ok); }
   .op-cam { flex: 1 1 auto; min-height: 0; display: flex; }
-  .op-cam .camera-box { flex: 1; height: 100%; aspect-ratio: auto; border-radius: var(--radius-sm); box-shadow: none; }
-  .op-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+  .op-cam .camera-box { flex: 1; height: 100%; aspect-ratio: auto; border-color: var(--screen-border); }
+  .op-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(7, 1fr); gap: var(--s2); }
   .op-steps li {
-    padding: 6px 8px;
+    padding: var(--s2);
     border-radius: var(--radius-sm);
     background: var(--screen-raised);
     border: 1px solid var(--screen-border);
-    font-size: 0.78rem;
+    font-size: var(--fs-xs);
     font-weight: 600;
     text-align: center;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .op-steps li.done { background: var(--ok); border-color: var(--ok); color: var(--on-accent); }
-  .op-steps li.done.tone-bad { background: var(--danger); border-color: var(--danger); }
-  .op-steps li.done.tone-mixed { background: #b45309; border-color: #b45309; }
-  .op-steps li.active { border-color: var(--screen-accent); color: var(--on-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--screen-accent) 35%, transparent); }
-  .op-bottom { display: flex; flex-direction: column; gap: 8px; }
-  .op-info { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+  .op-steps li.done { background: var(--ok-fill); border-color: var(--ok-fill); color: var(--on-accent); }
+  .op-steps li.done.tone-bad { background: var(--danger-fill); border-color: var(--danger-fill); }
+  .op-steps li.done.tone-mixed { background: var(--warn-fill); border-color: var(--warn-fill); }
+  .op-steps li.active { border-color: var(--screen-accent); color: var(--text); box-shadow: 0 0 0 2px var(--accent-line); }
+  .op-bottom { display: flex; flex-direction: column; gap: var(--s2); }
+  .op-info { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); font-family: var(--mono); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
   .op-blocked { color: var(--screen-danger); font-weight: 700; }
-  .op-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
-  .op-pad { display: grid; grid-template-columns: repeat(3, 72px); grid-template-rows: repeat(2, 52px); gap: 8px; }  /* the Drive pad's cross */
+  .op-controls { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; justify-content: space-between; }
+  .op-pad { display: grid; grid-template-columns: repeat(3, 72px); grid-template-rows: repeat(2, 52px); gap: var(--s2); }  /* the Drive pad's cross */
   .op-pad .op-up { grid-column: 2; grid-row: 1; }
   .op-pad .op-left { grid-column: 1; grid-row: 2; }
   .op-pad .op-down { grid-column: 2; grid-row: 2; }
   .op-pad .op-right { grid-column: 3; grid-row: 2; }
   .op-pad .btn, .op-actions .btn { min-height: 52px; }
-  .op-pad .btn { font-size: 1.3rem; border-radius: var(--radius); }
-  .op-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-  .op-actions .btn { padding: 6px 14px; }
-  .op-actions .btn-stop { width: auto; padding: 6px 22px; }
-  .btn-stop small { color: var(--on-accent); opacity: 0.85; }
-  .op-red { border-color: var(--danger); color: var(--danger); }
-  .op-blue { border-color: var(--accent); color: var(--accent); }
+  .op-overlay .btn:not(.btn-stop):not(.active) { background: var(--screen-raised); border-color: var(--screen-border); }
+  .op-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+  .op-actions .btn { padding: var(--s1) var(--s4); }
+  .op-actions .btn-stop { padding: var(--s1) var(--s6); flex-direction: column; }
+  .op-overlay .btn.op-red { border-color: var(--danger-fill); color: var(--screen-danger); }
+  .op-overlay .btn.op-blue { border-color: var(--accent-fill); color: var(--screen-accent); }
   .op-overlay .m-step-ico { display: none; }
   /* operator mode: notifications go to the top right of the camera, never over STOP and the drive keys */
-  body.op-open .m-toasts { top: 100px; bottom: auto; width: min(340px, calc(100vw - 32px)); }
+  body.op-open .m-toasts { top: 100px; bottom: auto; width: min(340px, calc(100vw - var(--s8))); }
+  body.op-open { overflow: hidden; }  /* the page under the full-screen overlay does not scroll */
+  /* Autonomous screen: the operator screen's parts, plus the run's progress. */
+  .au-overlay .m-progress { background: var(--screen-raised); }
+  .au-overlay .m-progress-count { color: var(--screen-text); }
+  .au-overlay .op-actions .btn.btn-primary:not(:disabled) { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
+  .au-overlay .op-actions .btn.btn-primary:not(:disabled):hover { background: var(--accent-active); border-color: var(--accent-active); }
+  .au-overlay .au-msg.err { color: var(--screen-danger); font-weight: 700; }
 
-  @media (prefers-reduced-motion: reduce) {
-    .m-step.active .m-step-ico, .m-toast { animation: none; }
-    .m-progress span { transition: none; }
-  }
-
-  /* Route: the floor map. */
+  /* ===== Route: the floor map. */
   .map-box {
     position: relative;
-    width: 100%;  /* the card wraps its items: without this the box has no width to keep 4:3 from */
-    background: var(--inset);
+    width: 100%;
+    background: var(--bg);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     aspect-ratio: 4 / 3;
@@ -744,509 +940,682 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .map-box canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
   .map-box canvas.editable { cursor: crosshair; }
 
-  /* Phones: tabs become a bottom app bar, grids fold to two columns, controls fill the width. */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: 0.01ms !important; }
+    .m-step.active .m-step-ico, .m-toast { animation: none; }
+  }
+
+  /* ===== Below 1200 px: the sidebar folds to an icon rail. */
+  @media (max-width: 1200px) {
+    :root { --sidebar-w: 84px; }
+    .sidebar { padding: var(--s4) var(--s2); align-items: stretch; }
+    .brand { justify-content: center; padding: 0; }
+    .brand-text, .nav-label, .sidebar-foot { display: none; }
+    .tabs { margin-top: 0; gap: var(--s1); }
+    .tab { flex-direction: column; justify-content: center; gap: var(--s1); min-height: 56px; padding: var(--s2) 2px; font-size: var(--fs-xs); text-align: center; }
+    .tab svg { width: 20px; height: 20px; }
+    .tab[aria-selected="true"]::before { left: calc(-1 * var(--s2)); }
+    .split { grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr); }
+  }
+  /* Below 1000 px: one column. */
+  @media (max-width: 1000px) {
+    .split, .grid-2 { grid-template-columns: minmax(0, 1fr); }
+    #tab-drive .split > .col { display: contents; }   /* one column: camera, then the drive keys, then telemetry */
+    #tab-drive .tele-card { order: 1; }
+    #tab-drive .split { gap: var(--s4); }  /* the gap of one column, as in the other sections */
+    .topbar { flex-wrap: wrap; gap: var(--s2) var(--s3); padding: var(--s3) var(--s4); }
+    .page-title { flex: 1; }
+    .estop { order: 2; }
+    .status-strip { order: 3; width: 100%; margin-left: 0; justify-content: flex-start; }
+    .content { padding: var(--s4); gap: var(--s4); }
+    .tab-panel, .col { gap: var(--s4); }
+  }
+  /* Phones: navigation is an app bar at the bottom, the status bar wraps under the title, 2-column stats. */
   @media (max-width: 640px) {
-    body { padding: 10px 10px calc(var(--nav-h) + 24px + env(safe-area-inset-bottom)); }
-    .container { gap: 12px; }
-    header { top: 6px; padding: 8px 10px; }
-    .brand-mark { width: 36px; height: 36px; }
-    .header-right { width: 100%; }
-    header .btn-stop { margin-left: auto; padding: 8px 16px; }
-    .tabs {
+    .app { display: block; }
+    .sidebar {
       position: fixed;
+      top: auto;
       left: 0;
       right: 0;
       bottom: 0;
-      z-index: 30;
-      gap: 4px;
-      border-radius: 0;
-      border-width: 1px 0 0;
-      padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+      height: auto;
+      flex-direction: row;
+      padding: var(--s2) var(--s2) calc(var(--s2) + env(safe-area-inset-bottom));
+      border-right: 0;
+      border-top: 1px solid var(--border);
+      background: var(--appbar-bg);
     }
-    .tab { flex-direction: column; gap: 2px; padding: 6px 4px; font-size: 0.75rem; }
-    .tab svg { width: 22px; height: 22px; }
+    .brand { display: none; }
+    .tabs { flex-direction: row; width: 100%; gap: 2px; }
+    .tab { flex: 1 1 0; min-height: 52px; font-size: var(--fs-2xs); }
     .tab:hover { background: transparent; }
-    .tab[aria-selected="true"] { background: var(--accent-soft); }
-    .tab-panel { gap: 12px; }
-    .hud { grid-template-columns: repeat(2, 1fr); gap: 10px; }
-    .controls-card { padding: 16px; gap: 18px; }
-    .dpad { width: 100%; grid-template-columns: repeat(3, minmax(0, 96px)); grid-template-rows: repeat(2, 80px); justify-content: center; }
-    .side-panel { min-width: 0; width: 100%; }
+    .tab[aria-selected="true"]::before { left: 30%; right: 30%; top: -7px; bottom: auto; width: auto; height: 2px; border-radius: 0 0 2px 2px; }
+    .topbar { gap: var(--s2); padding: var(--s2) var(--s3); min-height: 0; }
+    .page-title p { display: none; }
+    .estop { padding: 0 var(--s4); }
+    .estop kbd { display: none; }
+    .status-strip { gap: var(--s2); }
+    .badge { min-height: 28px; padding: 0 var(--s2); font-size: var(--fs-xs); }
+    .content { padding: var(--s3) var(--s3) calc(var(--nav-h) + var(--s6) + env(safe-area-inset-bottom)); gap: var(--s3); }
+    .tab-panel, .col, #tab-drive .split { gap: var(--s3); }
+    .controls-card { padding: var(--s4); gap: var(--s3); }
+    .hud { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
+    .stat { padding: var(--s2) var(--s3); }
+    .dpad { width: 100%; grid-template-columns: repeat(3, minmax(0, 96px)); grid-template-rows: repeat(2, 76px); }
     .slider-pair { grid-template-columns: 1fr; }
-    #tab-route .map-card { order: -1; }
     .faceid-list .btn { min-width: var(--tap); min-height: var(--tap); }
     .faceid-list .badge { flex-wrap: wrap; white-space: normal; }  /* a long code: the buttons drop a line */
     .hri-slots .btn { min-height: var(--tap); flex: 1 1 0; }
-    input[type=range] { height: var(--tap); }  /* the map first: it is what the fingers work on */
-    .btn-row .spacer { flex-basis: 100%; height: 0; margin-top: -10px; }  /* a line break, without a second row gap */
+    input[type=range] { height: var(--tap); }
+    .cfg-field input[type=number] { font-size: var(--fs-base); }
+    .btn-row .spacer { flex-basis: 100%; height: 0; margin-top: calc(-1 * var(--s2)); }  /* a line break, without a second row gap */
     .btn-row .btn { flex: 1 1 auto; }
-    .m-toasts { left: 10px; right: 10px; width: auto; bottom: calc(var(--nav-h) + 12px + env(safe-area-inset-bottom)); }
-    .m-step { grid-template-columns: 28px 1fr auto; padding: 10px; }
-    .m-step-ico { width: 28px; height: 28px; }
-    .op-overlay { padding: 6px; gap: 6px; }
-    .op-cmd { padding: 8px 12px; gap: 12px; }
-    .op-steps { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
-    .op-steps li { padding: 4px 2px; font-size: 0.75rem; }
+    .btn-row.m-mode.m-four { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .led-bar .hints { margin-left: 0; }
+    .m-toasts { left: var(--s3); right: var(--s3); width: auto; bottom: calc(var(--nav-h) + var(--s3) + env(safe-area-inset-bottom)); }
+    .cfg-actions { bottom: calc(var(--nav-h) + var(--s3) + env(safe-area-inset-bottom)); }
+    .op-overlay { padding: var(--s2); gap: var(--s2); }
+    .op-cmd { padding: var(--s2) var(--s3); gap: var(--s3); }
+    .op-steps { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--s1); }
+    .op-steps li { padding: var(--s1) 2px; font-size: var(--fs-2xs); }
     .op-controls { flex-direction: column; align-items: stretch; }
     .op-pad { grid-template-columns: repeat(3, 1fr); justify-content: center; }
     .op-actions .btn { flex: 1 1 auto; }
-    body.op-open .m-toasts { top: 190px; bottom: auto; left: 10px; right: 10px; width: auto; }  /* below the command and the selector box */
+    body.op-open .m-toasts { top: 192px; bottom: auto; left: var(--s3); right: var(--s3); width: auto; }  /* below the command and the selector box */
   }
 </style>
 </head>
 <body>
-<div class="container">
-  <header>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M19 12l-7 7-7-7"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7"/></symbol>
+  <symbol id="i-octagon" viewBox="0 0 24 24"><path d="M7.86 2h8.28L22 7.86v8.28L16.14 22H7.86L2 16.14V7.86z"/><path d="M9 9h6v6H9z"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol>
+  <symbol id="i-gamepad" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="3"/><path d="M6 12h4M8 10v4M15 13h.01M18 11h.01"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+  <symbol id="i-flask" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6L4.5 18.5A2 2 0 0 0 6.2 21h11.6a2 2 0 0 0 1.7-2.5L14 9V3"/><path d="M7 15h10"/></symbol>
+  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></symbol>
+  <symbol id="i-map" viewBox="0 0 24 24"><path d="M9 3 3 6v15l6-3 6 3 6-3V3l-6 3z"/><path d="M9 3v15M15 6v15"/></symbol>
+  <symbol id="i-path" viewBox="0 0 24 24"><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M8.5 19H16a3.5 3.5 0 0 0 0-7H8a3.5 3.5 0 0 1 0-7h7.5"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol>
+  <symbol id="i-scan" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="10" r="3"/><path d="M7 18a5 5 0 0 1 10 0"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 1v4M15 1v4M9 19v4M15 19v4M1 9h4M1 15h4M19 9h4M19 15h4"/></symbol>
+  <symbol id="i-steps" viewBox="0 0 24 24"><path d="M11 6h10M11 12h10M11 18h10"/><path d="m3 6 1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18l1.5 1.5L7 17"/></symbol>
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4-4"/><path d="M3.3 19a10 10 0 1 1 17.4 0"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-bang" viewBox="0 0 24 24"><path d="M12 5v9M12 19h.01"/></symbol>
+  <symbol id="i-nav-drive" viewBox="0 0 24 24"><path d="M12 3l7 18-7-4-7 4z"/></symbol>
+  <symbol id="i-nav-mission" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor"/></symbol>
+  <symbol id="i-nav-route" viewBox="0 0 24 24"><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M8.5 19H16a3.5 3.5 0 0 0 0-7H8a3.5 3.5 0 0 1 0-7h7.5"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 22V3"/><path d="M5 4h12l-2.5 4L17 12H5"/></symbol>
+  <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></symbol>
+  <symbol id="i-nav-test" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6L4.5 18.5A2 2 0 0 0 6.2 21h11.6a2 2 0 0 0 1.7-2.5L14 9V3"/><path d="M7 15h10"/></symbol>
+  <symbol id="i-nav-settings" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></symbol>
+  <symbol id="i-nav-faces" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></symbol>
+  <symbol id="i-nav-system" viewBox="0 0 24 24"><rect x="3" y="7" width="16" height="10" rx="2"/><path d="M21 11v2M7 10v4M11 10v4"/></symbol>
+  <symbol id="i-robot" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V5"/><circle cx="12" cy="4" r="1"/><circle cx="9" cy="13.5" r="1" fill="currentColor"/><circle cx="15" cy="13.5" r="1" fill="currentColor"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></symbol>
+  <symbol id="i-headset" viewBox="0 0 24 24"><path d="M3 14v-2a9 9 0 0 1 18 0v2"/><rect x="2" y="14" width="5" height="7" rx="1.5"/><rect x="17" y="14" width="5" height="7" rx="1.5"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="sidebar">
     <div class="brand">
-      <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V5"/><circle cx="12" cy="4" r="1"/><circle cx="9" cy="13.5" r="1" fill="currentColor"/><circle cx="15" cy="13.5" r="1" fill="currentColor"/></svg></div>
-      <div><h1>Duckiebot Teleop</h1><span class="brand-sub" id="vehicle">Robot control</span></div>
+      <div class="brand-mark" aria-hidden="true"><svg class="ico"><use href="#i-robot"/></svg></div>
+      <div class="brand-text"><span class="brand-name">Duckiebot Teleop</span><span class="brand-sub" id="vehicle">Robot kontrolü</span></div>
     </div>
-    <div class="header-right">
-      <div class="badge" title="Battery"><span id="batDot" class="dot"></span><span id="batChip">Battery --</span></div>
-      <div class="badge"><span id="connDot" class="dot"></span><span id="connText">Connecting...</span></div>
-      <button class="btn btn-stop" id="btn-stop-top">STOP</button>
+    <div class="nav-label" aria-hidden="true">Bölümler</div>
+    <nav class="tabs" role="tablist" aria-label="Bölümler">
+      <button class="tab" role="tab" id="tabbtn-drive" data-tab="drive" aria-controls="tab-drive" aria-selected="true"><svg class="ico" aria-hidden="true"><use href="#i-nav-drive"/></svg><span>Sürüş</span></button>
+      <button class="tab" role="tab" id="tabbtn-mission" data-tab="mission" aria-controls="tab-mission" aria-selected="false"><svg class="ico" aria-hidden="true"><use href="#i-nav-mission"/></svg><span>Görev</span></button>
+      <button class="tab" role="tab" id="tabbtn-faces" data-tab="faces" aria-controls="tab-faces" aria-selected="false"><svg class="ico" aria-hidden="true"><use href="#i-nav-faces"/></svg><span>Kişiler</span></button>
+      <button class="tab" role="tab" id="tabbtn-route" data-tab="route" aria-controls="tab-route" aria-selected="false"><svg class="ico" aria-hidden="true"><use href="#i-nav-route"/></svg><span>Rota</span></button>
+      <button class="tab" role="tab" id="tabbtn-test" data-tab="test" aria-controls="tab-test" aria-selected="false"><svg class="ico" aria-hidden="true"><use href="#i-nav-test"/></svg><span>Test</span></button>
+      <button class="tab" role="tab" id="tabbtn-system" data-tab="system" aria-controls="tab-system" aria-selected="false"><svg class="ico" aria-hidden="true"><use href="#i-nav-system"/></svg><span>Sistem</span></button>
+      <button class="tab" role="tab" id="tabbtn-settings" data-tab="settings" aria-controls="tab-settings" aria-selected="false"><svg class="ico" aria-hidden="true"><use href="#i-nav-settings"/></svg><span>Ayarlar</span></button>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="foot-title"><svg class="ico" aria-hidden="true"><use href="#i-keyboard"/></svg>Klavye (her bölümde)</div>
+      <dl class="keys">
+        <dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Sür (basılı tut)</dd>
+        <dt><kbd>Boşluk</kbd></dt><dd>Dur</dd>
+        <dt><kbd>Q</kbd><kbd>E</kbd><kbd>-</kbd><kbd>+</kbd></dt><dd>Hız azalt / artır</dd>
+      </dl>
     </div>
-  </header>
+  </aside>
 
-  <nav class="tabs" role="tablist" aria-label="Sections">
-    <button class="tab" role="tab" id="tabbtn-drive" data-tab="drive" aria-controls="tab-drive" aria-selected="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 18-7-4-7 4z"/></svg><span>Drive</span></button>
-    <button class="tab" role="tab" id="tabbtn-mission" data-tab="mission" aria-controls="tab-mission" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg><span>Mission</span></button>
-    <button class="tab" role="tab" id="tabbtn-route" data-tab="route" aria-controls="tab-route" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M8.5 19H16a3.5 3.5 0 0 0 0-7H8a3.5 3.5 0 0 1 0-7h7.5"/></svg><span>Route</span></button>
-    <button class="tab" role="tab" id="tabbtn-faces" data-tab="faces" aria-controls="tab-faces" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg><span>Faces</span></button>
-    <button class="tab" role="tab" id="tabbtn-system" data-tab="system" aria-controls="tab-system" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="16" height="10" rx="2"/><path d="M21 11v2M7 10v4M11 10v4"/></svg><span>System</span></button>
-  </nav>
+  <div class="main">
+    <header class="topbar">
+      <div class="page-title">
+        <h1 id="pageTitle">Sürüş</h1>
+        <p id="pageSub">Elle sürüş ve kamera</p>
+      </div>
+      <div class="status-strip" role="group" aria-label="Robot durumu">
+        <div class="badge" title="Robot bağlantısı"><span id="connDot" class="dot"></span><span id="connText">Bağlanıyor...</span></div>
+        <div class="badge" title="Robot şu an ne yapıyor"><span id="actDot" class="dot"></span><span id="actText">Durum --</span></div>
+        <div class="badge" title="Batarya"><span id="batDot" class="dot"></span><span id="batChip">Batarya --</span></div>
+      </div>
+      <button class="btn btn-stop estop" id="btn-stop-top" aria-label="STOP: robotu hemen durdur (Boşluk)"><svg class="ico" aria-hidden="true"><use href="#i-octagon"/></svg><span>STOP</span><kbd>Boşluk</kbd></button>
+    </header>
 
-  <section class="tab-panel" id="tab-drive" role="tabpanel" aria-labelledby="tabbtn-drive">
-    <div class="camera-box">
-      <div id="camPlaceholder" class="camera-placeholder">Waiting for camera stream...</div>
-      <img id="camImg" src="/stream" alt="Duckiebot Camera" style="display:none;">
-      <canvas id="faceOverlay" class="camera-overlay"></canvas>
-    </div>
-
-    <div class="hud">
-      <div class="stat">
-        <div class="label">Left Wheel</div>
-        <div class="value" id="execL">0.00</div>
+    <main class="content">
+      <div class="offline-banner" id="offlineBanner" role="status" hidden>
+        <svg class="ico" aria-hidden="true"><use href="#i-alert"/></svg>
+        <div><strong>Robota bağlantı yok</strong><span>Komutlar ulaşmıyor. Sayfa cevap vermeyince robot kendiliğinden durur. Yeniden bağlanılıyor...</span></div>
       </div>
-      <div class="stat">
-        <div class="label">Right Wheel</div>
-        <div class="value" id="execR">0.00</div>
-      </div>
-      <div class="stat">
-        <div class="label">Front ToF</div>
-        <div class="value" id="tofVal">--</div>
-      </div>
-      <div class="stat">
-        <div class="label">Faces</div>
-        <div class="value" id="faceVal">--</div>
-      </div>
-    </div>
-
-    <div class="controls-card">
-      <div class="dpad">
-        <div></div>
-        <button class="btn" id="btn-w" data-dir="w">▲<small>W / ↑</small></button>
-        <div></div>
-        <button class="btn" id="btn-a" data-dir="a">◀<small>A / ←</small></button>
-        <button class="btn" id="btn-s" data-dir="s">▼<small>S / ↓</small></button>
-        <button class="btn" id="btn-d" data-dir="d">▶<small>D / →</small></button>
+      <div class="offline-banner voice-banner" id="voiceBanner" role="status" hidden>
+        <svg class="ico" aria-hidden="true"><use href="#i-volume"/></svg>
+        <div><strong>Telefon sesi için izin gerekiyor</strong><span>Robot yol verirken ve geçerken telefondan konuşsun diye Sesi Aç'a dokunun; kısa bir sinyal duyulur.</span></div>
+        <button class="btn btn-primary" id="btn-voice-allow">Sesi Aç</button>
+        <button class="btn" id="btn-voice-later">Şimdi Değil</button>
       </div>
 
-      <div class="side-panel">
-        <div class="slider-row">
-          <label><span>Speed</span><strong id="speedLabel">0.35</strong></label>
-          <input type="range" id="speedSlider" min="0.15" max="0.80" step="0.05" value="0.35">
-        </div>
-        <button class="btn btn-stop" id="btn-stop">STOP (Space)</button>
-        <div class="hints">
-          Hold <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or Arrow keys to drive (combine e.g. <kbd>W</kbd>+<kbd>A</kbd> to curve).
-          Release to stop immediately. <kbd>-</kbd>/<kbd>+</kbd> or <kbd>Q</kbd>/<kbd>E</kbd> adjusts speed.
-          Auto-stops after 0.45s if disconnected or unfocused.
-        </div>
-      </div>
-    </div>
-  </section>
+      <section class="tab-panel" id="tab-drive" role="tabpanel" aria-labelledby="tabbtn-drive">
+        <div class="split">
+          <div class="col">
+            <div class="cam-slot">
+              <div class="camera-box">
+                <div id="camPlaceholder" class="camera-placeholder"><svg class="ico" aria-hidden="true"><use href="#i-camera"/></svg>Kamera görüntüsü bekleniyor...</div>
+                <img id="camImg" src="/stream" alt="Duckiebot kamerası" style="display:none;">
+                <canvas id="faceOverlay" class="camera-overlay"></canvas>
+              </div>
+            </div>
+            <div class="controls-card tele-card">
+            <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-gauge"/></svg>Telemetri</h2></div>
+            <div class="hud">
+              <div class="stat">
+                <div class="label">Sol Teker</div>
+                <div class="value" id="execL">0.00</div>
+              </div>
+              <div class="stat">
+                <div class="label">Sağ Teker</div>
+                <div class="value" id="execR">0.00</div>
+              </div>
+              <div class="stat">
+                <div class="label">Ön ToF</div>
+                <div class="value" id="tofVal">--</div>
+              </div>
+              <div class="stat">
+                <div class="label">Yüz</div>
+                <div class="value" id="faceVal">--</div>
+              </div>
+            </div>
+            </div>
+          </div>
 
-  <section class="tab-panel" id="tab-mission" role="tabpanel" aria-labelledby="tabbtn-mission" hidden>
-    <div class="controls-card route-card" id="missionControlCard">
-      <div class="slider-row">
-        <div class="row-title card-title"><span>Canlı Görev Akışı</span><strong id="mPhase">HAZIR</strong></div>
-      </div>
-      <div class="btn-row m-mode" role="group" aria-label="Görev biçimi">
-        <button class="btn" id="btn-m-mode-auto" aria-pressed="true">Otonom Gidiş<small>robot kendisi yürür</small></button>
-        <button class="btn" id="btn-m-mode-op" aria-pressed="false">Operatör Modu<small>sen sürersin, sistem komut verir</small></button>
-      </div>
-      <div class="m-now" id="mNow" data-level="idle">
-        <div class="m-now-title" id="mNowTitle">Robot hazır</div>
-        <div class="m-now-text" id="mNowText">Görevi başlatın. Önüne biri çıkınca adımlar aşağıda tek tek ilerler.</div>
-      </div>
-      <div class="m-progress-wrap">
-        <div class="m-progress-row">
-          <span class="m-progress-text" id="mProgText">Henüz karşılaşma yok</span>
-          <span class="m-progress-count" id="mProgCount">0/7</span>
+          <div class="col">
+            <div class="controls-card">
+              <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-gamepad"/></svg>Elle Sürüş</h2></div>
+              <div class="dpad">
+                <div></div>
+                <button class="btn" id="btn-w" data-dir="w" aria-label="İleri (W)"><svg class="ico" aria-hidden="true"><use href="#i-up"/></svg><small>W / ↑</small></button>
+                <div></div>
+                <button class="btn" id="btn-a" data-dir="a" aria-label="Sol (A)"><svg class="ico" aria-hidden="true"><use href="#i-left"/></svg><small>A / ←</small></button>
+                <button class="btn" id="btn-s" data-dir="s" aria-label="Geri (S)"><svg class="ico" aria-hidden="true"><use href="#i-down"/></svg><small>S / ↓</small></button>
+                <button class="btn" id="btn-d" data-dir="d" aria-label="Sağ (D)"><svg class="ico" aria-hidden="true"><use href="#i-right"/></svg><small>D / →</small></button>
+              </div>
+              <div class="slider-row">
+                <label for="speedSlider"><span>Hız</span><strong id="speedLabel">0.35</strong></label>
+                <input type="range" id="speedSlider" min="0.15" max="0.80" step="0.05" value="0.35">
+              </div>
+              <button class="btn btn-stop stop-wide" id="btn-stop" aria-label="STOP: robotu hemen durdur (Boşluk)"><svg class="ico" aria-hidden="true"><use href="#i-octagon"/></svg>STOP<kbd>Boşluk</kbd></button>
+              <div class="hints">
+                <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> ya da oklarla basılı tutarak sür (<kbd>W</kbd>+<kbd>A</kbd> ile kavis); bırakınca durur.
+                <kbd>Q</kbd>/<kbd>E</kbd> ya da <kbd>-</kbd>/<kbd>+</kbd> hızı değiştirir. Bağlantı koparsa robot 0.45 s içinde kendiliğinden durur.
+              </div>
+            </div>
+          </div>
         </div>
-        <div class="m-progress" aria-hidden="true"><span id="mProgFill"></span></div>
-      </div>
-      <ol class="m-steps" id="mSteps" aria-label="Karşılaşma adımları"></ol>
-      <div class="led-bar" id="mLedBar">
-        <div class="led-dots" id="mLedDots" aria-label="LED Selektör Önizleme">
-          <span class="led-dot"></span><span class="led-dot"></span><span class="led-dot"></span><span class="led-dot"></span><span class="led-dot"></span>
-        </div>
-        <strong id="mLedText">LED Kapalı</strong>
-        <span class="hints" id="mLedTopic">ROS abone: --</span>
-      </div>
-      <div class="hud">
-        <div class="stat">
-          <div class="label">Öndeki Kişi</div>
-          <div class="value" id="mPerson">--</div>
-        </div>
-        <div class="stat">
-          <div class="label">Mesafe (Yüz/ToF)</div>
-          <div class="value" id="mDist">--</div>
-        </div>
-        <div class="stat">
-          <div class="label">Analiz / Puan</div>
-          <div class="value" id="mScore">--</div>
-        </div>
-        <div class="stat">
-          <div class="label">Gidilen Mesafe</div>
-          <div class="value" id="mTravel">--</div>
-        </div>
-      </div>
-      <div class="btn-row" id="mOpRow" hidden>
-        <button class="btn btn-primary" id="btn-m-op-start">Operatör Modunu Başlat (Tam Ekran)</button>
-        <button class="btn active" id="btn-m-op-lock" aria-pressed="true">DUR'da İleri Kilidi</button>
-        <button class="btn btn-stop" id="btn-m-op-stop" style="width:auto;padding:10px 18px">STOP</button>
-      </div>
-      <div class="hints" id="mOpHint" hidden>Operatör modunda robotu sen sürersin (W A S D / oklar, ekrandaki tuşlar). Kamera tam ekran açılır; sistem her an ne yapman gerektiğini büyük harflerle yazar: İLERLE, DUR, YAVAŞ İLERLE. İyi insanda mavi selektörü (B), kötü insanda kırmızı selektörü (R) sen atarsın. Kilit açıkken DUR komutunda robot ileri gitmez.</div>
-      <div class="btn-row" id="mAutoRow">
-        <button class="btn btn-primary" id="btn-m-straight">Düz Yürü Başlat</button>
-        <button class="btn" id="btn-m-corridor">Koridor (İleri-Geri)</button>
-        <button class="btn" id="btn-m-pause" disabled>Duraklat</button>
-        <button class="btn btn-stop" id="btn-m-stop" style="width:auto;padding:10px 18px">STOP</button>
-      </div>
-      <div class="btn-row">
-        <button class="btn" id="btn-m-hri" aria-pressed="false">Görev HRI Aktif</button>
-        <button class="btn" id="btn-m-auto" aria-pressed="false">Otomatik Yüz Kaydı</button>
-        <button class="btn" id="btn-m-reset-trim">Düz Trim Sıfırla</button>
-      </div>
-      <div class="hints" id="mMsg">Robot düz yürürken karşısına çıkan kişi için önce durur, kişiyi tanır (kayıtlı değilse otomatik kaydeder) ve son 5 karşılaşmasına bakar: İyi insana mavi selektörle yol verir, Kötü insana kırmızı selektörle yol vermeden geçer, etiketi olmayan (yeni) kişiyi gözleyip iki sonuçtan biriyle puanlar: durup bekler ya da kenara çekilirse +1 yol verdi, robottan önce geçerse 0 yol vermedi.</div>
-    </div>
+      </section>
 
-    <div class="controls-card route-card" id="missionFeedCard">
-      <div class="slider-row">
-        <div class="row-title card-title"><span>Bildirimler</span><strong id="mFeedCount">0 bildirim</strong></div>
-      </div>
-      <ol class="m-feed" id="mFeed"></ol>
-      <div class="hints" id="mFeedEmpty">Henüz bildirim yok. İnsan tespit edildiğinde, analiz bittiğinde ve robot yola devam ettiğinde burada ve ekranın köşesinde bildirim çıkar.</div>
-      <div class="btn-row">
-        <button class="btn" id="btn-m-feed-clear">Listeyi Temizle</button>
-        <button class="btn active" id="btn-m-toast" aria-pressed="true">Açılır Bildirim</button>
-      </div>
-    </div>
+      <section class="tab-panel" id="tab-mission" role="tabpanel" aria-labelledby="tabbtn-mission" hidden>
+        <div class="split">
+          <div class="col">
+            <div class="controls-card" id="missionControlCard">
+              <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-flag"/></svg>Otonom Sürüş</h2><span class="pill" id="mPhase">HAZIR</span></div>
+              <div class="plan" id="mAutoRow">
+                <div class="mission-group">
+                  <div class="mission-group-title">1 · Rota</div>
+                  <div class="btn-row m-mode" id="mPlanRoute" role="group" aria-label="Rota">
+                    <button class="btn active" data-plan="corridor" aria-pressed="true">İleri-Geri<small>STOP'a kadar gidip gelir</small></button>
+                    <button class="btn" data-plan="saved" aria-pressed="false">Kayıtlı Rota<small>STOP'a kadar tekrar izler</small></button>
+                  </div>
+                  <div class="field" id="mPlanSavedRow" hidden>
+                    <label for="mPlanSaved" class="field-label">Kayıtlı rota</label>
+                    <select id="mPlanSaved" class="mission-select plan-select"></select>
+                    <div class="hints" id="mPlanSavedInfo">Rotalar Rota sekmesinde çizilip kaydedilir.</div>
+                  </div>
+                </div>
+                <div class="mission-group">
+                  <div class="mission-group-title" id="mPlanStopTitle">2 · Robot nerede dönsün</div>
+                  <div class="slider-pair">
+                    <div class="slider-row" id="mPlanDistRow">
+                      <label for="mPlanDist"><span id="mPlanDistName">Dönüş noktası (başlangıçtan)</span><strong id="mPlanDistLabel">1.5 m</strong></label>
+                      <input type="range" id="mPlanDist" min="0.3" max="5.0" step="0.1" value="1.5">
+                    </div>
+                    <div class="slider-row">
+                      <label for="mPlanSpeed"><span>Gidiş hızı</span><strong id="mPlanSpeedLabel">0.30</strong></label>
+                      <input type="range" id="mPlanSpeed" min="0.15" max="0.50" step="0.05" value="0.30">
+                    </div>
+                  </div>
+                </div>
+                <div class="mission-group">
+                  <div class="mission-group-title">3 · İnsan tespiti</div>
+                  <div class="btn-row">
+                    <button class="btn" id="btn-m-hri" aria-pressed="false">İnsan Tespiti</button>
+                  </div>
+                  <div class="slider-pair">
+                    <div class="slider-row" id="mPlanPersonRow">
+                      <label for="mPlanPerson"><span>Kişinin duracağı yer (yaklaşık)</span><strong id="mPlanPersonLabel">1.5 m</strong></label>
+                      <input type="range" id="mPlanPerson" min="0.5" max="6.0" step="0.1" value="1.5">
+                    </div>
+                    <div class="slider-row">
+                      <label for="mPlanEngage"><span>Kişiyi fark etme mesafesi</span><strong id="mPlanEngageLabel">2.0 m</strong></label>
+                      <input type="range" id="mPlanEngage" min="1.5" max="3.0" step="0.1" value="2.0">
+                    </div>
+                  </div>
+                  <div class="hints" id="mPlanPersonHint">Kişinin yeri yalnızca plan içindir: robot kişiyi kamerayla bulur.</div>
+                </div>
+                <div class="plan-map"><svg id="mPlanSvg" height="132" role="img" aria-label="Görev planı: başlangıç, kişinin yeri, fark etme alanı ve dönüş noktası"></svg></div>
+                <div class="m-now" id="mPlanNote" data-level="info">
+                  <div class="m-now-title" id="mPlanNoteTitle">Plan</div>
+                  <div class="m-now-text" id="mPlanNoteText">--</div>
+                  <button class="btn plan-fix" id="btn-m-plan-fix" hidden>Dönüş noktasını ayarla</button>
+                </div>
+                <div class="btn-row">
+                  <button class="btn btn-primary" id="btn-m-plan-start">Otonom Sürüşü Başlat</button>
+                  <button class="btn" id="btn-m-au-open">Tam Ekran</button>
+                  <button class="btn" id="btn-m-pause" disabled>Elle Devral</button>
+                  <button class="btn btn-stop" id="btn-m-stop"><svg class="ico" aria-hidden="true"><use href="#i-octagon"/></svg>STOP</button>
+                </div>
+              </div>
+              <div class="hints" id="mMsg">Robot planı kendisi sürer. Yön tuşuna basınca otonom duraklar ve sen sürersin; Otonoma Al ile kaldığı yerden devam eder. STOP görevi bitirir.</div>
+            </div>
 
-    <div class="controls-card route-card" id="missionPeopleCard">
-      <div class="slider-row">
-        <div class="row-title card-title"><span>Kişi Analizi (5 Karşılaşma Defteri)</span><strong id="mPeopleCount">--</strong></div>
-        <div class="faceid-row">
-          <input type="text" id="mEnrollCode" maxlength="16" placeholder="İsteğe bağlı kod, örn. Kisi1" aria-label="Katılımcı kodu" autocomplete="off" spellcheck="false">
-          <button class="btn btn-primary" id="btn-m-enroll">Kameradan Kaydet</button>
-        </div>
-      </div>
-      <div class="hri-people" id="mPeople"></div>
-      <ol class="hri-log hints" id="mLog" style="display:none"></ol>
-      <div class="btn-row">
-        <a class="btn" id="btn-m-csv" href="/hri/log.csv" download>CSV İndir</a>
-        <button class="btn" id="btn-m-reset-all">Tüm Puanları Sıfırla</button>
-      </div>
-      <div class="hints" id="mPeopleMsg">Kutulara dokunarak puanı sırayla +1 (yol verdi) → 0 (yol vermedi) → sil şeklinde düzenleyebilirsiniz. 5 karşılaşma dolunca etiket otomatik belirlenir: en az %60'ında (5'te 3) yol verdiyse İyi, değilse Kötü.</div>
-    </div>
+            <div class="controls-card" id="missionOpCard">
+              <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-headset"/></svg>Operatör Modu</h2></div>
+              <div class="btn-row">
+                <button class="btn btn-primary" id="btn-m-op-start">Operatör Modunu Başlat</button>
+                <button class="btn active" id="btn-m-op-lock" aria-pressed="true">DUR'da İleri Kilidi</button>
+              </div>
+              <div class="hints" id="mOpHint">Robotu sen sürersin; sistem tam ekranda ne yapacağını yazar: İLERLE, DUR, YAVAŞ İLERLE. Selektörü sen atarsın (R kırmızı, B mavi).</div>
+            </div>
+          </div>
 
-    <div class="controls-card route-card" id="missionTestCard">
-      <div class="slider-row">
-        <div class="row-title card-title"><span>Adım Adım Test Paneli</span><strong id="mTestState">Test Hazır</strong></div>
-      </div>
-      <div class="mission-group">
-        <div class="mission-group-title">1. Canlı Akış ve Bildirim Testi (Hareketsiz · Puan Kaydetmez)</div>
-        <div class="btn-row" id="mWalkRow">
-          <button class="btn" data-walk="new">Yeni Kişi (Gözlem +1)</button>
-          <button class="btn" data-walk="good">İyi İnsan (Mavi)</button>
-          <button class="btn" data-walk="bad">Kötü İnsan (Kırmızı)</button>
-        </div>
-      </div>
-      <div class="mission-group">
-        <div class="mission-group-title">2. LED Selektör Testi (Hareketsiz)</div>
-        <div class="btn-row" id="mLedTestRow">
-          <button class="btn" data-led="red_flash">Kırmızı Selektör (3s)</button>
-          <button class="btn" data-led="blue_flash">Mavi Selektör (3s)</button>
-          <button class="btn" data-led="red_solid">Sabit Kırmızı</button>
-          <button class="btn" data-led="blue_solid">Sabit Mavi</button>
-          <button class="btn" data-led="off">LED Kapat</button>
-        </div>
-      </div>
-      <div class="mission-group">
-        <div class="mission-group-title">3. OLED Ekran Testi (Hareketsiz)</div>
-        <div class="btn-row" id="mDispTestRow">
-          <button class="btn" data-disp="wait">WAIT</button>
-          <button class="btn" data-disp="you_go">YOU GO (İyi)</button>
-          <button class="btn" data-disp="i_go">I GO (Kötü)</button>
-          <button class="btn" data-disp="clear">Normal</button>
-        </div>
-      </div>
-      <div class="mission-group">
-        <div class="mission-group-title">4. Düz Yürüme Testi (Hareketli · Robot Yerde)</div>
-        <div class="btn-row">
-          <button class="btn" id="btn-m-test-walk-nohri">0.5 m Düz (HRI Kapalı)</button>
-          <button class="btn" id="btn-m-test-walk-hri">1.0 m Düz (Görev Açık)</button>
-        </div>
-      </div>
-      <div class="mission-group">
-        <div class="mission-group-title">5. Karşılaşma &amp; 5-Tur Analiz Simülasyonu (Hareketsiz)</div>
-        <div class="btn-row" style="align-items:center">
-          <select id="mSimCode" class="mission-select" aria-label="Simülasyon kişisi"><option value="Sim-1">Sim-1</option></select>
-          <button class="btn" data-sim="yield">+1 Yol Verdi</button>
-          <button class="btn" data-sim="no_yield">0 Yol Vermedi</button>
-        </div>
-        <div class="btn-row" id="mSimDemoRow">
-          <button class="btn" data-sim="good_demo">5× İyi İnsan + Mavi Selektör</button>
-          <button class="btn" data-sim="bad_demo">5× Kötü İnsan + Kırmızı Selektör</button>
-        </div>
-      </div>
-      <div class="hints" id="mTestMsg">Her adımı buradan tek tek test edebilirsiniz. Simülasyon ve LED/OLED testleri tekerleri hareket ettirmez.</div>
-    </div>
+          <div class="col">
+            <div class="cam-slot"></div>
+            <div class="controls-card" id="missionFlowCard">
+              <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-steps"/></svg>Canlı Görev Akışı</h2></div>
+              <div class="m-now" id="mNow" data-level="idle">
+                <div class="m-now-title" id="mNowTitle">Robot hazır</div>
+                <div class="m-now-text" id="mNowText">Görevi başlatın. Önüne biri çıkınca adımlar aşağıda tek tek ilerler.</div>
+              </div>
+              <div class="m-progress-wrap">
+                <div class="m-progress-row">
+                  <span class="m-progress-text" id="mProgText">Henüz karşılaşma yok</span>
+                  <span class="m-progress-count" id="mProgCount">0/7</span>
+                </div>
+                <div class="m-progress" aria-hidden="true"><span id="mProgFill"></span></div>
+              </div>
+              <ol class="m-steps" id="mSteps" aria-label="Karşılaşma adımları"></ol>
+              <div class="led-bar" id="mLedBar">
+                <div class="led-dots" id="mLedDots" role="img" aria-label="LED selektör önizlemesi">
+                  <span class="led-dot"></span><span class="led-dot"></span><span class="led-dot"></span><span class="led-dot"></span><span class="led-dot"></span>
+                </div>
+                <strong id="mLedText">LED Kapalı</strong>
+                <span class="hints" id="mLedTopic">ROS abone: --</span>
+              </div>
+              <div class="hud">
+                <div class="stat">
+                  <div class="label">Öndeki Kişi</div>
+                  <div class="value" id="mPerson">--</div>
+                </div>
+                <div class="stat">
+                  <div class="label">Mesafe (Yüz/ToF)</div>
+                  <div class="value" id="mDist">--</div>
+                </div>
+                <div class="stat">
+                  <div class="label">Analiz / Puan</div>
+                  <div class="value" id="mScore">--</div>
+                </div>
+                <div class="stat">
+                  <div class="label">Gidilen Mesafe</div>
+                  <div class="value" id="mTravel">--</div>
+                </div>
+              </div>
+            </div>
 
-    <div class="controls-card route-card" id="missionProbeCard">
-      <div class="slider-row">
-        <div class="row-title card-title"><span>Hareket Anlama Testi</span><strong id="pPhase">Hazır</strong></div>
-      </div>
-      <div class="btn-row m-mode m-four" id="pExpRow" role="group" aria-label="Beklenen hareket">
-        <button class="btn active" data-exp="approach" aria-pressed="true">İlerliyor<small>durmadan yürür</small></button>
-        <button class="btn" data-exp="stop_go" aria-pressed="false">Durup İlerliyor<small>1-2 s durur, sonra yürür</small></button>
-        <button class="btn" data-exp="stop" aria-pressed="false">Duruyor<small>yerinde bekler</small></button>
-        <button class="btn" data-exp="retreat" aria-pressed="false">Uzaklaşıyor<small>robottan geri gider</small></button>
-      </div>
-      <div class="btn-row" style="align-items:center">
-        <select id="pDur" class="mission-select" aria-label="Kayıt süresi">
-          <option value="4">Kayıt 4 s</option>
-          <option value="6" selected>Kayıt 6 s</option>
-          <option value="8">Kayıt 8 s</option>
-          <option value="10">Kayıt 10 s</option>
-        </select>
-        <button class="btn btn-primary" id="btn-p-start">Testi Başlat</button>
-        <button class="btn" id="btn-p-cancel" disabled>İptal</button>
-      </div>
-      <div class="m-now" id="pDo" data-level="idle">
-        <div class="m-now-title" id="pDoTitle">Test hazır</div>
-        <div class="m-now-text" id="pDoText">Robot yerinde durur. Kişi robotun 1.5-2 m önünde, yüzü kameraya dönük durur. Beklenen hareketi seçip Testi Başlat'a basın: 3 s geri sayımdan sonra hareket kaydedilir ve sistem ne anladığını söyler.</div>
-      </div>
-      <div class="hud">
-        <div class="stat"><div class="label">Mesafe</div><div class="value" id="pDist">--</div></div>
-        <div class="stat"><div class="label">Hız (yaklaşma)</div><div class="value" id="pSpeed">--</div></div>
-        <div class="stat"><div class="label">Şu An Algılanan</div><div class="value" id="pLive">--</div></div>
-        <div class="stat"><div class="label">Kalan</div><div class="value" id="pLeft">--</div></div>
-      </div>
-      <div class="p-chart"><canvas id="pChart" role="img" aria-label="Kişinin robota uzaklığı, zamana göre"></canvas></div>
-      <div class="p-result" id="pResult" hidden></div>
-      <div class="mission-group">
-        <div class="mission-group-title">Deneme Geçmişi · <span id="pAcc">0 deneme</span></div>
-        <ol class="m-feed" id="pHist"></ol>
-      </div>
-      <div class="btn-row">
-        <button class="btn" id="btn-p-reset">Geçmişi Temizle</button>
-      </div>
-      <div class="hints" id="pMsg">İki cevap verilir. <b>Hareket analizi</b>: kaydın tamamına bakar (örn. "durdu 1.2 s → yaklaştı 0.80 m"). <b>Görev kararı</b>: gerçek karşılaşmadaki kuralı (durma, gözlem, robot kalkarken yeniden kontrol) aynı kodla ve ayarlarla çalıştırır: +1 yol verdi = Duruyor ya da Uzaklaşıyor; 0 yol vermedi = İlerliyor ya da Durup İlerliyor (önce o geçer). Görev en erken "En az durma" + "Bekleme tespiti" süresinde (varsayılan 4.5 s) karar verir: Duruyor testi için 6 s ya da daha uzun kayıt seçin. Robot hareket etmez.</div>
-    </div>
+            <div class="controls-card" id="missionFeedCard">
+              <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-bell"/></svg>Bildirimler</h2><span class="pill" id="mFeedCount">0 bildirim</span></div>
+              <ol class="m-feed" id="mFeed"></ol>
+              <div class="hints" id="mFeedEmpty">Henüz bildirim yok. Kişi görülünce, karar verilince ve robot yola devam edince burada görünür.</div>
+              <div class="btn-row">
+                <button class="btn" id="btn-m-feed-clear">Listeyi Temizle</button>
+                <button class="btn active" id="btn-m-toast" aria-pressed="true">Açılır Bildirim</button>
+                <button class="btn active" id="btn-m-voice" aria-pressed="true"><span class="voice-label">Telefon Sesi</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
-    <div class="controls-card route-card" id="mSettingsCard">
-      <div class="slider-row">
-        <div class="row-title card-title"><span>Düzenlenebilir Görev Ayarları</span><strong id="mCfgState">Kayıtlı</strong></div>
-      </div>
-      <div id="mCfgForm"></div>
-      <div class="btn-row">
-        <button class="btn btn-primary" id="btn-m-cfg-save">Ayarları Kaydet</button>
-        <button class="btn" id="btn-m-cfg-reset">Varsayılana Dön</button>
-      </div>
-      <div class="hints" id="mCfgMsg">Değişiklikler robottaki /data/hri/mission_config.json dosyasına kaydedilir ve anında geçerli olur.</div>
-    </div>
-  </section>
+      <section class="tab-panel" id="tab-test" role="tabpanel" aria-labelledby="tabbtn-test" hidden>
+        <div class="split">
+          <div class="col">
+            <div class="cam-slot"></div>
+            <div class="controls-card" id="missionProbeCard">
+              <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-wave"/></svg>Hareket Anlama Testi</h2><span class="pill" id="pPhase">Hazır</span></div>
+              <div class="btn-row m-mode m-four" id="pExpRow" role="group" aria-label="Beklenen hareket">
+                <button class="btn active" data-exp="approach" aria-pressed="true">İlerliyor<small>durmadan yürür</small></button>
+                <button class="btn" data-exp="stop_go" aria-pressed="false">Durup İlerliyor<small>1-2 s durur, sonra yürür</small></button>
+                <button class="btn" data-exp="stop" aria-pressed="false">Duruyor<small>yerinde bekler</small></button>
+                <button class="btn" data-exp="retreat" aria-pressed="false">Uzaklaşıyor<small>robottan geri gider</small></button>
+              </div>
+              <div class="btn-row center">
+                <label for="pDur" class="inline-label">Kayıt süresi</label>
+                <select id="pDur" class="mission-select">
+                  <option value="4">Kayıt 4 s</option>
+                  <option value="6" selected>Kayıt 6 s</option>
+                  <option value="8">Kayıt 8 s</option>
+                  <option value="10">Kayıt 10 s</option>
+                </select>
+                <button class="btn btn-primary" id="btn-p-start">Testi Başlat</button>
+                <button class="btn" id="btn-p-cancel" disabled>İptal</button>
+              </div>
+              <div class="m-now" id="pDo" data-level="idle">
+                <div class="m-now-title" id="pDoTitle">Test hazır</div>
+                <div class="m-now-text" id="pDoText">Robot yerinde durur. Kişi robotun 1.5-2 m önünde, yüzü kameraya dönük durur. Beklenen hareketi seçip Testi Başlat'a basın: 3 s geri sayımdan sonra hareket kaydedilir ve sistem ne anladığını söyler.</div>
+              </div>
+              <div class="hud">
+                <div class="stat"><div class="label">Mesafe</div><div class="value" id="pDist">--</div></div>
+                <div class="stat"><div class="label">Hız (yaklaşma)</div><div class="value" id="pSpeed">--</div></div>
+                <div class="stat"><div class="label">Şu An Algılanan</div><div class="value" id="pLive">--</div></div>
+                <div class="stat"><div class="label">Kalan</div><div class="value" id="pLeft">--</div></div>
+              </div>
+              <div class="p-chart"><canvas id="pChart" role="img" aria-label="Kişinin robota uzaklığı, zamana göre"></canvas></div>
+              <div class="p-result" id="pResult" hidden></div>
+              <div class="mission-group">
+                <div class="mission-group-title">Deneme Geçmişi · <span id="pAcc">0 deneme</span></div>
+                <ol class="m-feed" id="pHist"></ol>
+              </div>
+              <div class="btn-row">
+                <button class="btn" id="btn-p-reset">Geçmişi Temizle</button>
+              </div>
+              <div class="hints" id="pMsg">İki cevap verilir. <b>Hareket analizi</b>: kaydın tamamına bakar (örn. "durdu 1.2 s → yaklaştı 0.80 m"). <b>Görev kararı</b>: gerçek karşılaşmadaki kuralı (durma, gözlem, robot kalkarken yeniden kontrol) aynı kodla ve ayarlarla çalıştırır: +1 yol verdi = Duruyor ya da Uzaklaşıyor; 0 yol vermedi = İlerliyor ya da Durup İlerliyor (önce o geçer). Görev en erken "En kısa duruş" + "Bekleme sayılacak süre" toplamında (varsayılan 4.5 s) karar verir: Duruyor testi için 6 s ya da daha uzun kayıt seçin. Robot hareket etmez.</div>
+            </div>
+          </div>
+          <div class="col">
+            <div class="controls-card" id="missionTestCard">
+              <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-flask"/></svg>Adım Adım Test Paneli</h2><span class="pill" id="mTestState">Test Hazır</span></div>
+              <div class="mission-group">
+                <div class="mission-group-title">1. Canlı Akış ve Bildirim Testi (Hareketsiz · Puan Kaydetmez)</div>
+                <div class="btn-row" id="mWalkRow">
+                  <button class="btn" data-walk="new">Yeni Kişi (Gözlem +1)</button>
+                  <button class="btn" data-walk="good">İyi İnsan (Mavi)</button>
+                  <button class="btn" data-walk="bad">Kötü İnsan (Kırmızı)</button>
+                </div>
+              </div>
+              <div class="mission-group">
+                <div class="mission-group-title">2. LED Selektör Testi (Hareketsiz)</div>
+                <div class="btn-row" id="mLedTestRow">
+                  <button class="btn" data-led="red_flash">Kırmızı Selektör (3s)</button>
+                  <button class="btn" data-led="blue_flash">Mavi Selektör (3s)</button>
+                  <button class="btn" data-led="red_solid">Sabit Kırmızı</button>
+                  <button class="btn" data-led="blue_solid">Sabit Mavi</button>
+                  <button class="btn" data-led="off">LED Kapat</button>
+                </div>
+              </div>
+              <div class="mission-group">
+                <div class="mission-group-title">3. OLED Ekran Testi (Hareketsiz)</div>
+                <div class="btn-row" id="mDispTestRow">
+                  <button class="btn" data-disp="wait">WAIT</button>
+                  <button class="btn" data-disp="you_go">YOU GO (İyi)</button>
+                  <button class="btn" data-disp="i_go">I GO (Kötü)</button>
+                  <button class="btn" data-disp="clear">Normal</button>
+                </div>
+              </div>
+              <div class="mission-group">
+                <div class="mission-group-title">4. Düz Yürüme Testi (Hareketli · Robot Yerde)</div>
+                <div class="btn-row">
+                  <button class="btn" id="btn-m-test-walk-nohri">0.5 m Düz (İnsan Tespiti Kapalı)</button>
+                  <button class="btn" id="btn-m-test-walk-hri">1.0 m Düz (İnsan Tespiti Açık)</button>
+                  <button class="btn" id="btn-m-reset-trim">Düz Trim Sıfırla</button>
+                </div>
+              </div>
+              <div class="mission-group">
+                <div class="mission-group-title">5. Karşılaşma &amp; 5-Tur Analiz Simülasyonu (Hareketsiz)</div>
+                <div class="btn-row center">
+                  <label for="mSimCode" class="inline-label">Kişi</label>
+                  <select id="mSimCode" class="mission-select"><option value="Sim-1">Sim-1</option></select>
+                  <button class="btn" data-sim="yield">+1 Yol Verdi</button>
+                  <button class="btn" data-sim="no_yield">0 Yol Vermedi</button>
+                </div>
+                <div class="btn-row" id="mSimDemoRow">
+                  <button class="btn" data-sim="good_demo">5× İyi İnsan + Mavi Selektör</button>
+                  <button class="btn" data-sim="bad_demo">5× Kötü İnsan + Kırmızı Selektör</button>
+                </div>
+              </div>
+              <div class="mission-group">
+                <div class="mission-group-title">6. Telefon Sesi (Hareketsiz)</div>
+                <div class="btn-row" id="mVoiceTestRow">
+                  <button class="btn" data-voice="you_go">Lütfen, siz geçin</button>
+                  <button class="btn" data-voice="i_go">Bekleyin, ben geçeceğim</button>
+                </div>
+              </div>
+              <div class="hints" id="mTestMsg">Her adımı buradan tek tek deneyin. 4. adım dışındakiler tekerleri hareket ettirmez.</div>
+            </div>
+          </div>
+        </div>
+      </section>
 
-  <section class="tab-panel" id="tab-route" role="tabpanel" aria-labelledby="tabbtn-route" hidden>
-    <div class="controls-card route-card">
-      <div class="slider-row">
-        <div class="row-title card-title"><span>Route</span><strong id="routeState">empty</strong></div>
-      </div>
-      <div class="btn-row">
-        <button class="btn btn-primary" id="btn-route-start">Start route</button>
-        <button class="btn" id="btn-route-pause" disabled>Pause</button>
-        <span class="spacer"></span>
-        <button class="btn active" id="btn-mode-points" aria-pressed="true">Add points</button>
-        <button class="btn" id="btn-mode-draw" aria-pressed="false">Draw</button>
-        <button class="btn" id="btn-route-undo">Undo</button>
-        <button class="btn" id="btn-route-clear">Clear route</button>
-      </div>
-      <div class="btn-row" id="shapeRow">
-        <button class="btn" data-shape="square">Square</button>
-        <button class="btn" data-shape="triangle">Triangle</button>
-        <button class="btn" data-shape="circle">Circle</button>
-        <button class="btn" data-shape="outback">Out &amp; back</button>
-        <button class="btn" data-shape="figure8">Figure 8</button>
-      </div>
-      <div class="slider-pair">
-        <div class="slider-row">
-          <label for="routeSize"><span>Shape size</span><strong id="routeSizeLabel">0.50 m</strong></label>
-          <input type="range" id="routeSize" min="0.3" max="2.0" step="0.1" value="0.5">
+      <section class="tab-panel" id="tab-settings" role="tabpanel" aria-labelledby="tabbtn-settings" hidden>
+        <div class="controls-card" id="mSettingsCard">
+          <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg>Görev Ayarları</h2><span class="pill" id="mCfgState">Yükleniyor</span></div>
+          <div class="hints">Robotun görevde ve karşılaşmada nasıl davrandığı. Değişen kutular sarı çerçevelenir; <b>Ayarları Kaydet</b> ile robota yazılır ve hemen geçerli olur. Dönüş noktası, hız ve fark etme mesafesi Görev sekmesindeki plandan da ayarlanır.</div>
         </div>
-        <div class="slider-row">
-          <label for="routeSpeed"><span>Route speed</span><strong id="routeSpeedLabel">0.30</strong></label>
-          <input type="range" id="routeSpeed" min="0.15" max="0.50" step="0.05" value="0.30">
+        <div class="cfg-groups" id="mCfgForm"></div>
+        <div class="controls-card cfg-actions">
+          <div class="btn-row">
+            <button class="btn btn-primary" id="btn-m-cfg-save" disabled>Ayarları Kaydet</button>
+            <button class="btn" id="btn-m-cfg-reset">Varsayılana Dön</button>
+          </div>
+          <div class="hints" id="mCfgMsg">Değişiklikler robottaki /data/hri/mission_config.json dosyasına kaydedilir ve anında geçerli olur.</div>
         </div>
-      </div>
-      <div class="hints" id="routeMsg">Pick a shape, click points on the map (drag a point to move it, double-click to remove it), or choose Draw and drag a line. Start route: the robot drives it from where it stands, the way it faces (up on the map). STOP or <kbd>Space</kbd> stops it at any time.</div>
-    </div>
+      </section>
 
-    <div class="controls-card map-card">
-      <div class="slider-row">
-        <div class="row-title card-title"><span>Map</span><strong id="odomState">--</strong></div>
-      </div>
-      <div class="map-box"><canvas id="mapCanvas" role="img" aria-label="Map of the robot's position, trail and route; click to add route points"></canvas></div>
-      <div class="hud">
-        <div class="stat">
-          <div class="label">X</div>
-          <div class="value" id="odomX">--</div>
-        </div>
-        <div class="stat">
-          <div class="label">Y</div>
-          <div class="value" id="odomY">--</div>
-        </div>
-        <div class="stat">
-          <div class="label">Heading</div>
-          <div class="value" id="odomHeading">--</div>
-        </div>
-        <div class="stat">
-          <div class="label">Distance</div>
-          <div class="value" id="odomDist">--</div>
-        </div>
-      </div>
-      <div class="btn-row">
-        <button class="btn" id="btn-odom-reset">Reset position</button>
-        <button class="btn" id="btn-trail-clear">Clear trail</button>
-      </div>
-      <div class="hints" id="odomMsg">Dashed line: the route. Blue line: where the robot really went. Drive by hand with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> (the keys work on every tab) and watch the robot on the map. The green dot is where it stood at the last reset, facing up. Heading 0° is that direction; a left turn counts up.</div>
-    </div>
+      <section class="tab-panel" id="tab-route" role="tabpanel" aria-labelledby="tabbtn-route" hidden>
+        <div class="split">
+          <div class="col">
+            <div class="controls-card">
+              <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-map"/></svg>Harita</h2><span class="pill" id="odomState">--</span></div>
+              <div class="map-box"><canvas id="mapCanvas" role="img" aria-label="Robotun konumu, izi ve rotası; rota noktası eklemek için tıklayın"></canvas></div>
+              <div class="hud">
+                <div class="stat">
+                  <div class="label">X</div>
+                  <div class="value" id="odomX">--</div>
+                </div>
+                <div class="stat">
+                  <div class="label">Y</div>
+                  <div class="value" id="odomY">--</div>
+                </div>
+                <div class="stat">
+                  <div class="label">Yön</div>
+                  <div class="value" id="odomHeading">--</div>
+                </div>
+                <div class="stat">
+                  <div class="label">Mesafe</div>
+                  <div class="value" id="odomDist">--</div>
+                </div>
+              </div>
+              <div class="btn-row">
+                <button class="btn" id="btn-odom-reset">Konumu Sıfırla</button>
+                <button class="btn" id="btn-trail-clear">İzi Temizle</button>
+              </div>
+              <div class="hints" id="odomMsg">Kesikli çizgi: rota. Mavi çizgi: robotun gerçekten gittiği yol. Yeşil nokta son sıfırlamadaki başlangıç (yukarı bakar); sola dönüş yönü artırır. <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> her bölümde sürer.</div>
+            </div>
+          </div>
 
-    <div class="controls-card route-card" id="hriCard">
-      <div class="slider-row">
-        <div class="row-title card-title"><span>Who goes first</span><strong id="hriState">--</strong></div>
-      </div>
-      <div class="btn-row">
-        <button class="btn" id="btn-hri-toggle" aria-pressed="false">Yield behaviour</button>
-        <span class="spacer"></span>
-        <button class="btn btn-primary" id="btn-corridor-start">Start corridor</button>
-      </div>
-      <div class="slider-row">
-        <label for="corridorLen"><span>Corridor length</span><strong id="corridorLenLabel">1.5 m</strong></label>
-        <input type="range" id="corridorLen" min="0.5" max="3.0" step="0.1" value="1.5">
-      </div>
-      <div class="hri-people" id="hriPeople"></div>
-      <ol class="hri-log hints" id="hriLog" style="display:none"></ol>
-      <div class="btn-row">
-        <a class="btn" id="btn-hri-csv" href="/hri/log.csv" download>Download log (CSV)</a>
-        <button class="btn" id="btn-hri-reset">Reset scores</button>
-      </div>
-      <div class="hints" id="hriMsg">When a person is ahead, the robot always stops first, then decides. Each encounter is one of two outcomes: +1 yielded (let the robot go first) or 0 did not (went first). After 5 encounters: Good if the person yielded in at least 60% of them (stop + blue flash + yield), otherwise Bad (red flash + pass). Tap a score to change it. See the Mission tab for full settings and tests.</div>
-    </div>
+          <div class="col">
+            <div class="controls-card">
+              <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-path"/></svg>Rota</h2><span class="pill" id="routeState">boş</span></div>
+              <div class="btn-row">
+                <button class="btn btn-primary" id="btn-route-start">Rotayı Başlat</button>
+                <button class="btn" id="btn-route-pause" disabled>Duraklat</button>
+              </div>
+              <div class="btn-row">
+                <button class="btn active" id="btn-mode-points" aria-pressed="true">Nokta Ekle</button>
+                <button class="btn" id="btn-mode-draw" aria-pressed="false">Çiz</button>
+                <span class="spacer"></span>
+                <button class="btn" id="btn-route-undo">Geri Al</button>
+                <button class="btn" id="btn-route-clear">Rotayı Temizle</button>
+              </div>
+              <div class="mission-group">
+                <div class="mission-group-title">Şekiller</div>
+                <div class="btn-row" id="shapeRow">
+                  <button class="btn" data-shape="square">Kare</button>
+                  <button class="btn" data-shape="triangle">Üçgen</button>
+                  <button class="btn" data-shape="circle">Daire</button>
+                  <button class="btn" data-shape="outback">Git-Dön</button>
+                  <button class="btn" data-shape="figure8">Sekiz</button>
+                </div>
+              </div>
+              <div class="slider-pair">
+                <div class="slider-row">
+                  <label for="routeSize"><span>Şekil boyutu</span><strong id="routeSizeLabel">0.50 m</strong></label>
+                  <input type="range" id="routeSize" min="0.3" max="2.0" step="0.1" value="0.5">
+                </div>
+                <div class="slider-row">
+                  <label for="routeSpeed"><span>Rota hızı</span><strong id="routeSpeedLabel">0.30</strong></label>
+                  <input type="range" id="routeSpeed" min="0.15" max="0.50" step="0.05" value="0.30">
+                </div>
+              </div>
+              <div class="hints" id="routeMsg">Bir şekil seçin, haritaya tıklayıp nokta ekleyin (sürükle: taşı, çift tık: sil) ya da Çiz ile çizgi çekin. Robot rotayı durduğu yerden, baktığı yöne (haritada yukarı) doğru sürer. STOP ya da <kbd>Boşluk</kbd> her an durdurur.</div>
+            </div>
 
-    <div class="controls-card route-card">
-      <div class="slider-row">
-        <label for="routeName" class="card-title"><span>Saved routes</span><strong id="routeSavedState">--</strong></label>
-        <div class="faceid-row">
-          <input type="text" id="routeName" maxlength="24" placeholder="Route name, e.g. Lab square" aria-label="Route name" autocomplete="off" spellcheck="false">
-          <button class="btn btn-primary" id="btn-route-save">Save</button>
+            <div class="controls-card">
+              <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-save"/></svg>Kayıtlı Rotalar</h2><span class="pill" id="routeSavedState">--</span></div>
+              <div class="field">
+                <label for="routeName" class="field-label">Rota adı</label>
+                <div class="faceid-row">
+                  <input type="text" id="routeName" maxlength="24" placeholder="örn. Lab karesi" autocomplete="off" spellcheck="false">
+                  <button class="btn btn-primary" id="btn-route-save">Kaydet</button>
+                </div>
+              </div>
+              <div class="faceid-list" id="routeList" style="display:none"></div>
+              <div class="hints" id="routeSavedMsg">Rotayı robota kaydedin; Görev sekmesinde Kayıtlı Rota olarak seçilir. Yüklemek için bir rotaya dokunun.</div>
+            </div>
+          </div>
         </div>
-      </div>
-      <div class="faceid-list" id="routeList" style="display:none"></div>
-      <div class="hints" id="routeSavedMsg">Save the route on the robot to use it again. Click a saved route to load it.</div>
-    </div>
-  </section>
+      </section>
 
-  <section class="tab-panel" id="tab-faces" role="tabpanel" aria-labelledby="tabbtn-faces" hidden>
-    <div class="controls-card faceid-card">
-      <div class="slider-row">
-        <label for="faceCode" class="card-title"><span>Face ID</span><strong id="faceIdState">--</strong></label>
-        <div class="faceid-row">
-          <input type="text" id="faceCode" maxlength="16" placeholder="Participant code, e.g. P07" aria-label="Participant code" autocomplete="off" spellcheck="false">
-          <button class="btn btn-primary" id="btn-enroll">Enroll</button>
+      <section class="tab-panel" id="tab-faces" role="tabpanel" aria-labelledby="tabbtn-faces" hidden>
+        <div class="split">
+          <div class="col">
+            <div class="cam-slot"></div>
+          </div>
+          <div class="col">
+            <div class="controls-card" id="missionPeopleCard">
+              <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-users"/></svg>Kişiler ve Puanlar</h2><span class="pill" id="faceIdState">--</span></div>
+              <div class="field">
+                <label for="faceCode" class="field-label">Katılımcı kodu</label>
+                <div class="faceid-row">
+                  <input type="text" id="faceCode" maxlength="16" placeholder="örn. P07" autocomplete="off" spellcheck="false">
+                  <button class="btn btn-primary" id="btn-enroll">Kameradan Kaydet</button>
+                </div>
+              </div>
+              <div class="hints" id="faceIdMsg">Yeni yüzler kendiliğinden, otomatik bir kodla (Person-1…5) kaydedilir ve geri geldiğinde tanınır. Yalnızca yüz vektörü saklanır, fotoğraf saklanmaz.</div>
+              <div class="mission-group">
+                <div class="mission-group-title">Son karşılaşmalar · <span id="mPeopleCount">--</span></div>
+                <div class="hri-people" id="mPeople"></div>
+              </div>
+              <ol class="hri-log hints" id="mLog" style="display:none"></ol>
+              <div class="btn-row">
+                <a class="btn" id="btn-m-csv" href="/hri/log.csv" download>CSV İndir</a>
+                <button class="btn" id="btn-m-reset-all">Tüm Puanları Sıfırla</button>
+                <button class="btn" id="btn-m-auto" aria-pressed="false">Otomatik Yüz Kaydı</button>
+              </div>
+              <div class="hints" id="mPeopleMsg">Kutulara dokunarak puanı değiştirin: +1 yol verdi → 0 yol vermedi → sil. 3 karşılaşmadan sonra son karşılaşmaların ortalaması 0.5 ve üstüyse İyi, altıysa Kötü; puanlama etiketten sonra da sürer.</div>
+            </div>
+          </div>
         </div>
-      </div>
-      <div class="faceid-list" id="faceIdList" style="display:none"></div>
-      <div class="hints" id="faceIdMsg">New faces are saved by themselves (Person-1 to 5) and recognized when they come back. Optional: type a code and Enroll. Good or Bad comes from how they yield (Route tab, Who goes first); the robot's screen can show it with an animation when they are in view. Only face embeddings are stored, never the image.</div>
-    </div>
-  </section>
+      </section>
 
-  <section class="tab-panel" id="tab-system" role="tabpanel" aria-labelledby="tabbtn-system" hidden>
-    <div class="controls-card sys-card">
-      <div class="slider-row">
-        <div class="row-title card-title"><span>Battery &amp; System</span><strong id="sysState">--</strong></div>
-      </div>
-      <div class="hud">
-        <div class="stat">
-          <div class="label">Battery</div>
-          <div class="value" id="batPct">--</div>
-        </div>
-        <div class="stat">
-          <div class="label">Power</div>
-          <div class="value" id="batCharging">--</div>
-        </div>
-        <div class="stat">
-          <div class="label">Time Left</div>
-          <div class="value" id="batTime">--</div>
-        </div>
-        <div class="stat">
-          <div class="label">Battery Temp</div>
-          <div class="value" id="batTemp">--</div>
-        </div>
-      </div>
-      <div class="hud">
-        <div class="stat">
-          <div class="label">CPU</div>
-          <div class="value" id="sysCpu">--</div>
-        </div>
-        <div class="stat">
-          <div class="label">CPU Temp</div>
-          <div class="value" id="sysTemp">--</div>
-        </div>
-        <div class="stat">
-          <div class="label">RAM</div>
-          <div class="value" id="sysRam">--</div>
-        </div>
-        <div class="stat">
-          <div class="label">Disk</div>
-          <div class="value" id="sysDisk">--</div>
-        </div>
-      </div>
-      <div class="hints" id="sysMsg">Reading battery and system info...</div>
-    </div>
+      <section class="tab-panel" id="tab-system" role="tabpanel" aria-labelledby="tabbtn-system" hidden>
+        <div class="grid-2">
+          <div class="controls-card">
+            <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-bolt"/></svg>Batarya ve Sistem</h2><span class="pill" id="sysState">--</span></div>
+            <div class="hud">
+              <div class="stat" data-meter>
+                <div class="label">Batarya</div>
+                <div class="value" id="batPct">--</div>
+              </div>
+              <div class="stat">
+                <div class="label">Güç</div>
+                <div class="value" id="batCharging">--</div>
+              </div>
+              <div class="stat">
+                <div class="label">Kalan Süre</div>
+                <div class="value" id="batTime">--</div>
+              </div>
+              <div class="stat">
+                <div class="label">Batarya Sıcaklığı</div>
+                <div class="value" id="batTemp">--</div>
+              </div>
+            </div>
+            <div class="mission-group">
+            <div class="mission-group-title">Bilgisayar</div>
+            <div class="hud">
+              <div class="stat" data-meter>
+                <div class="label">CPU</div>
+                <div class="value" id="sysCpu">--</div>
+              </div>
+              <div class="stat">
+                <div class="label">CPU Sıcaklığı</div>
+                <div class="value" id="sysTemp">--</div>
+              </div>
+              <div class="stat" data-meter>
+                <div class="label">RAM</div>
+                <div class="value" id="sysRam">--</div>
+              </div>
+              <div class="stat" data-meter>
+                <div class="label">Disk</div>
+                <div class="value" id="sysDisk">--</div>
+              </div>
+            </div>
+            </div>
+            <div class="hints" id="sysMsg">Batarya ve sistem bilgisi okunuyor...</div>
+          </div>
 
-    <div class="controls-card sys-card" id="powerCard">
-      <div class="slider-row">
-        <div class="row-title card-title"><span>Energy profile</span><strong id="pwrState">--</strong></div>
-      </div>
-      <div class="btn-row m-mode" id="pwrRow" role="group" aria-label="Energy profile">
-        <button class="btn" data-pwr="performance" aria-pressed="false">Performance<small>4 cores · 1479 MHz</small></button>
-        <button class="btn" data-pwr="balanced" aria-pressed="false">Balanced<small>4 cores · 1224 MHz</small></button>
-        <button class="btn" data-pwr="saver" aria-pressed="false">Saver<small>2 cores · 921 MHz</small></button>
-      </div>
-      <div class="btn-row">
-        <button class="btn" id="btn-pwr-auto" aria-pressed="false">Saver on low battery</button>
-      </div>
-      <div class="hints" id="pwrMsg">Balanced is enough for missions. Saver makes the battery last longest; faces are then checked twice a second.</div>
-    </div>
-  </section>
+          <div class="controls-card" id="powerCard">
+            <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-cpu"/></svg>Enerji Profili</h2><span class="pill" id="pwrState">--</span></div>
+            <div class="btn-row m-mode" id="pwrRow" role="group" aria-label="Enerji profili">
+              <button class="btn" data-pwr="performance" aria-pressed="false">Performans<small>4 çekirdek · 1479 MHz</small></button>
+              <button class="btn" data-pwr="balanced" aria-pressed="false">Dengeli<small>4 çekirdek · 1224 MHz</small></button>
+              <button class="btn" data-pwr="saver" aria-pressed="false">Tasarruf<small>2 çekirdek · 921 MHz</small></button>
+            </div>
+            <div class="btn-row">
+              <button class="btn" id="btn-pwr-auto" aria-pressed="false">Batarya azalınca Tasarruf</button>
+            </div>
+            <div class="hints" id="pwrMsg">Görevler için Dengeli yeterli. Tasarruf bataryayı en uzun yaşatır; yüzler o zaman saniyede iki kez kontrol edilir.</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
 </div>
 <div class="m-toasts" id="mToasts" aria-live="polite"></div>
 <div class="op-overlay" id="opOverlay" hidden role="dialog" aria-modal="true" aria-label="Operatör modu">
   <div class="op-top">
-    <div class="op-cmd" id="opCmd" data-cmd="go">
+    <div class="op-cmd" id="opCmd" data-cmd="go" aria-live="polite">
       <div class="op-cmd-word" id="opCmdWord">İLERLE</div>
       <div class="op-cmd-body">
         <strong id="opCmdTitle">Yol boş</strong>
@@ -1266,18 +1635,62 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <span id="opBlocked" class="op-blocked"></span>
     </div>
     <div class="op-controls">
-      <div class="op-pad">
-        <button class="btn op-up" data-opdir="w">▲<small>W</small></button>
-        <button class="btn op-left" data-opdir="a">◀<small>A</small></button>
-        <button class="btn op-down" data-opdir="s">▼<small>S</small></button>
-        <button class="btn op-right" data-opdir="d">▶<small>D</small></button>
+      <div class="op-pad" role="group" aria-label="Elle sürüş">
+        <button class="btn op-up" data-opdir="w" aria-label="İleri (W)"><svg class="ico" aria-hidden="true"><use href="#i-up"/></svg><small>W</small></button>
+        <button class="btn op-left" data-opdir="a" aria-label="Sol (A)"><svg class="ico" aria-hidden="true"><use href="#i-left"/></svg><small>A</small></button>
+        <button class="btn op-down" data-opdir="s" aria-label="Geri (S)"><svg class="ico" aria-hidden="true"><use href="#i-down"/></svg><small>S</small></button>
+        <button class="btn op-right" data-opdir="d" aria-label="Sağ (D)"><svg class="ico" aria-hidden="true"><use href="#i-right"/></svg><small>D</small></button>
       </div>
       <div class="op-actions">
         <button class="btn op-red" id="btn-op-red">Kırmızı Selektör<small>R</small></button>
         <button class="btn op-blue" id="btn-op-blue">Mavi Selektör<small>B</small></button>
         <button class="btn" id="btn-op-led-off">LED Kapat<small>L</small></button>
-        <button class="btn btn-stop" id="btn-op-stop">STOP<small>Boşluk</small></button>
+        <button class="btn btn-stop" id="btn-op-stop"><svg class="ico" aria-hidden="true"><use href="#i-octagon"/></svg>STOP<small>Boşluk</small></button>
         <button class="btn" id="btn-op-exit">Modu Kapat<small>Esc</small></button>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="op-overlay au-overlay" id="auOverlay" hidden role="dialog" aria-modal="true" aria-label="Otonom sürüş">
+  <div class="op-top">
+    <div class="op-cmd" id="auCmd" data-cmd="off" aria-live="polite">
+      <div class="op-cmd-word" id="auWord">HAZIR</div>
+      <div class="op-cmd-body">
+        <strong id="auTitle">Otonom sürüş</strong>
+        <span id="auText">Otonoma Al ile plan başlar.</span>
+      </div>
+    </div>
+  </div>
+  <div class="op-cam" id="auCam"></div>
+  <div class="m-progress-wrap">
+    <div class="m-progress-row">
+      <span class="m-progress-text" id="auProgText">--</span>
+      <span class="m-progress-count" id="auProgCount"></span>
+    </div>
+    <div class="m-progress" aria-hidden="true"><span id="auProgFill"></span></div>
+  </div>
+  <ol class="op-steps" id="auSteps" aria-label="Karşılaşma adımları"></ol>
+  <div class="op-bottom">
+    <div class="op-info">
+      <span id="auPerson">Kişi: --</span>
+      <span id="auDist">Mesafe: --</span>
+      <span id="auSpeed">Hız: 0.35</span>
+      <span id="auMsg" class="au-msg"></span>
+    </div>
+    <div class="op-controls">
+      <div class="op-pad" role="group" aria-label="Elle sürüş: basınca otonom duraklar">
+        <button class="btn op-up" data-opdir="w" aria-label="İleri (W)"><svg class="ico" aria-hidden="true"><use href="#i-up"/></svg><small>W</small></button>
+        <button class="btn op-left" data-opdir="a" aria-label="Sol (A)"><svg class="ico" aria-hidden="true"><use href="#i-left"/></svg><small>A</small></button>
+        <button class="btn op-down" data-opdir="s" aria-label="Geri (S)"><svg class="ico" aria-hidden="true"><use href="#i-down"/></svg><small>S</small></button>
+        <button class="btn op-right" data-opdir="d" aria-label="Sağ (D)"><svg class="ico" aria-hidden="true"><use href="#i-right"/></svg><small>D</small></button>
+      </div>
+      <div class="op-actions">
+        <button class="btn btn-primary" id="btn-au-go">Otonoma Al<small>O</small></button>
+        <button class="btn" id="btn-au-hand">Elle Devral<small>H</small></button>
+        <button class="btn active" id="btn-au-voice" aria-pressed="true"><span class="voice-label">Telefon Sesi</span><small>V</small></button>
+        <button class="btn" id="btn-au-try">Sesi Dene<small>T</small></button>
+        <button class="btn btn-stop" id="btn-au-stop"><svg class="ico" aria-hidden="true"><use href="#i-octagon"/></svg>STOP<small>Boşluk</small></button>
+        <button class="btn" id="btn-au-exit">Ekranı Kapat<small>Esc</small></button>
       </div>
     </div>
   </div>
@@ -1327,11 +1740,27 @@ camImg.onerror = () => {
 // Tabs: one section at a time, kept in the address (#route) across reloads. The camera box
 // moves to the section that shows it; elsewhere the stream is closed and the status polls
 // say hidden=1, so the robot pauses face detection.
-const TABS = ['drive', 'mission', 'route', 'faces', 'system'];
-const CAMERA_TABS = ['drive', 'mission', 'faces'];
+const TABS = ['drive', 'mission', 'faces', 'route', 'test', 'system', 'settings'];
+const CAMERA_TABS = ['drive', 'mission', 'test', 'faces'];  // test: the motion probe needs face detection
+const MISSION_TABS = ['mission', 'faces', 'test', 'settings'];  // they read /mission/status
 const camBox = document.querySelector('.camera-box');
 let currentTab = 'drive';
-function cameraWanted() { return !document.hidden && CAMERA_TABS.includes(currentTab); }
+var overlayOn = false;  // a full-screen mode (operator or autonomous) shows the camera
+function cameraWanted() { return !document.hidden && (overlayOn || CAMERA_TABS.includes(currentTab)); }
+
+// The camera's place in a section: its .cam-slot (the section itself if it has none).
+function camSlot(name) {
+  return document.querySelector('#tab-' + name + ' .cam-slot') || document.getElementById('tab-' + name);
+}
+const TAB_SUBTITLES = {
+  drive: 'Elle sürüş ve kamera',
+  mission: 'Otonom sürüş planı, operatör modu ve canlı akış',
+  test: 'Hareket anlama, LED, ekran, yürüme ve ses testleri',
+  route: 'Harita ve rotalar',
+  faces: 'Yüz kaydı ve karşılaşma puanları',
+  system: 'Batarya, bilgisayar ve enerji profili',
+  settings: 'Görev ayarları, açıklamalarıyla',
+};
 
 function showTab(name) {
   if (!TABS.includes(name)) name = 'drive';
@@ -1341,8 +1770,10 @@ function showTab(name) {
     document.getElementById('tab-' + t).hidden = t !== name;
     document.getElementById('tabbtn-' + t).setAttribute('aria-selected', t === name ? 'true' : 'false');
   }
+  document.getElementById('pageTitle').textContent = document.querySelector('#tabbtn-' + name + ' span').textContent;
+  document.getElementById('pageSub').textContent = TAB_SUBTITLES[name] || '';
   if (CAMERA_TABS.includes(name)) {
-    document.getElementById('tab-' + name).prepend(camBox);
+    camSlot(name).prepend(camBox);
     if (!hadCamera && !document.hidden) openStream();
   } else if (hadCamera) {
     camImg.src = '';
@@ -1350,7 +1781,8 @@ function showTab(name) {
   }
   if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
   if (name === 'route') drawMap();
-  if (name === 'mission' && typeof loadMission === 'function' && !missionLoaded) loadMission();
+  if (MISSION_TABS.includes(name) && typeof loadMission === 'function' && !missionLoaded) loadMission();
+  if (name === 'mission' && typeof drawPlan === 'function') drawPlan();
 }
 for (const t of TABS) {
   document.getElementById('tabbtn-' + t).addEventListener('click', () => showTab(t));
@@ -1384,6 +1816,7 @@ function updateButtons() {
     document.getElementById('btn-' + d).classList.toggle('active', activeDirs.has(d));
   }
   for (const b of document.querySelectorAll('[data-opdir]')) b.classList.toggle('active', activeDirs.has(b.dataset.opdir));
+  if (!serverDown) renderActivity(lastStatus);  // the status bar follows a key at once, not at the next poll
 }
 
 function refreshDirs() {
@@ -1476,9 +1909,15 @@ function isTyping(e) {
   return !!t.isContentEditable;
 }
 // Focusing a field releases held drive keys, without ending a route run that is driving.
-function releaseKeys() { if (activeDirs.size || lastSent.left || lastSent.right) stopNow(); }
+// It is not a STOP: a run the person took over by hand stays paused, ready for Otonoma Al.
+function releaseKeys() {
+  if (!activeDirs.size && !lastSent.left && !lastSent.right) return;
+  heldKeys.clear();
+  heldPads.clear();
+  refreshDirs();
+  sendCmd(0, 0, 'rk');
+}
 faceCode.addEventListener('focus', releaseKeys);
-document.getElementById('mEnrollCode').addEventListener('focus', releaseKeys);
 
 window.addEventListener('keydown', (e) => {
   if (isTyping(e)) return;
@@ -1521,7 +1960,9 @@ window.addEventListener('keyup', (e) => {
   }
 });
 
-window.addEventListener('blur', stopNow);
+// Leaving the window releases what the keys drive. It does not end an autonomous run the person is
+// watching (a click in the address bar); a hidden page still does, below.
+window.addEventListener('blur', releaseKeys);
 // A hidden tab closes the camera stream and marks its status polls hidden, so the robot
 // pauses face detection (FACE_ON_DEMAND) instead of running it for a background tab.
 document.addEventListener('visibilitychange', () => {
@@ -1583,7 +2024,9 @@ async function pollStatus() {
     if (serverDown && cameraWanted()) openStream();  // the server restarted: its stream is gone
     serverDown = false;
     dot.className = 'dot ok';
-    text.textContent = 'Connected';
+    text.textContent = 'Bağlı';
+    setOffline(false);
+    renderActivity(s);
     document.getElementById('vehicle').textContent = 'Robot: ' + s.vehicle;
     document.getElementById('execL').textContent = Number(s.exec_left).toFixed(2);
     document.getElementById('execR').textContent = Number(s.exec_right).toFixed(2);
@@ -1597,27 +2040,50 @@ async function pollStatus() {
     updateFaceIdFromStatus(face);
     renderOdom(s.odom);
     renderRun(s.route);
-    renderHriBrief(s.hri);
     if (typeof renderMissionFromStatus === 'function') renderMissionFromStatus(s);
     if (!routesLoaded) loadRoutes();
   } catch (_) {
     serverDown = true;
     showCamWaiting();
     dot.className = 'dot err';
-    text.textContent = 'Disconnected';
+    text.textContent = 'Bağlantı yok';
+    setOffline(true);
+    renderActivity(null);
     drawFaces([]);
     clearOdom();
-    hriState.textContent = '--';
     if (typeof renderMissionDisconnected === 'function') renderMissionDisconnected();
     if (runStatus) {
       renderRun(null);
-      showRouteMsg('Disconnected: the robot pauses a running route by itself when the page stops answering.', true);
+      showRouteMsg('Bağlantı yok: sayfa cevap vermeyince robot çalışan rotayı kendiliğinden duraklatır.', true);
     }
   }
 }
+// Status bar: the connection banner and what the robot is doing, from the same /status answer.
+function setOffline(down) {
+  document.getElementById('offlineBanner').hidden = !down;
+}
+var lastStatus = null;  // var: updateButtons may run before this line
+function renderActivity(s) {
+  lastStatus = s;
+  const dot = document.getElementById('actDot');
+  const text = document.getElementById('actText');
+  let label = 'Durum --', tone = '';
+  if (s) {
+    const st = s.route ? s.route.state : 'idle';
+    const moving = Math.abs(Number(s.exec_left) || 0) > 0.005 || Math.abs(Number(s.exec_right) || 0) > 0.005;
+    if (st === 'running') { label = 'Otonom: ilerliyor'; tone = 'ok'; }
+    else if (st === 'paused') { label = 'Otonom: duraklatıldı'; tone = 'warn'; }
+    else if (st === 'waiting') { label = 'Otonom: engel bekliyor'; tone = 'warn'; }
+    else if (st === 'error') { label = 'Rota hatası'; tone = 'err'; }
+    else if (activeDirs.size || moving) { label = 'Elle sürüş'; tone = 'info'; }
+    else { label = 'Boşta'; }
+  }
+  dot.className = 'dot' + (tone ? ' ' + tone : '');
+  text.textContent = label;
+}
 async function statusLoop() {
   await pollStatus();
-  setTimeout(statusLoop, (currentTab === 'route' || currentTab === 'mission') ? STATUS_ROUTE_MS : STATUS_MS);
+  setTimeout(statusLoop, (currentTab === 'route' || currentTab === 'mission' || currentTab === 'test') ? STATUS_ROUTE_MS : STATUS_MS);
 }
 
 // Draw normalized face boxes over the camera image (img uses object-fit: contain).
@@ -1637,7 +2103,7 @@ function drawFaces(faces) {
   const ox = (bw - iw * scale) / 2, oy = (bh - ih * scale) / 2;
   const css = getComputedStyle(document.documentElement);
   const colorUnknown = css.getPropertyValue('--screen-text').trim();  // light on the dark camera image
-  const labelText = css.getPropertyValue('--text').trim();  // dark text on the bright person colours
+  const labelText = css.getPropertyValue('--on-bright').trim();  // dark text on the bright person colours
   ctx.font = '600 0.75rem ' + getComputedStyle(document.body).fontFamily;
   ctx.textBaseline = 'middle';
   for (const f of faces) {
@@ -1648,7 +2114,7 @@ function drawFaces(faces) {
     ctx.lineWidth = f.id ? 3 : 2;
     ctx.strokeStyle = color;
     ctx.strokeRect(x, y, w, h);
-    const label = f.id ? f.id + ' ' + Math.round(f.sim * 100) + '%' : 'Unknown';
+    const label = f.id ? f.id + ' ' + Math.round(f.sim * 100) + '%' : 'Bilinmeyen';
     const tw = ctx.measureText(label).width + 10, th = 18;
     const ty = y - th >= 0 ? y - th : y + h;  // above the box, or below it at the top edge
     ctx.fillStyle = color;
@@ -1669,7 +2135,6 @@ function personColor(code) {
 // Face ID: one-shot enrollment from the current frame; list and delete participants.
 const btnEnroll = document.getElementById('btn-enroll');
 const faceIdMsg = document.getElementById('faceIdMsg');
-const faceIdList = document.getElementById('faceIdList');
 const faceIdState = document.getElementById('faceIdState');
 const FACE_ID_HINT = faceIdMsg.textContent;
 
@@ -1683,38 +2148,21 @@ let galleryLoaded = false;
 let galleryEnabled = false;
 let lastIdError = null;
 
+let lastOldKey = '';
 function renderGallery(g) {
   galleryLoaded = true;
   personSlot = Object.fromEntries(g.people.map((p) => [p.code, p.slot]));
   galleryEnabled = g.enabled;
   faceIdState.textContent = g.enabled
-    ? g.people.length + (g.max ? '/' + g.max : '') + ' enrolled' : 'off';
+    ? g.people.length + (g.max ? '/' + g.max : '') + ' kayıtlı' : 'kapalı';
   faceCode.disabled = btnEnroll.disabled = !g.enabled;
-  if (!g.enabled && g.error) showFaceIdMsg('Face ID off: ' + g.error, true);
-  faceIdList.style.display = g.people.length ? '' : 'none';
-  faceIdList.replaceChildren(...g.people.map((p) => {
-    const chip = document.createElement('span');
-    chip.className = 'badge';
-    const swatch = document.createElement('span');
-    swatch.className = 'dot';
-    swatch.style.background = personColor(p.code);
-    chip.append(swatch, p.aligned === false ? p.code + ' · re-enroll' : p.code);
-    if (p.aligned === false) chip.title = 'Enrolled with the old method: enroll ' + p.code + ' again for reliable recognition.';
-    const del = document.createElement('button');
-    del.className = 'btn';
-    del.textContent = '×';
-    del.title = 'Delete ' + p.code;
-    del.setAttribute('aria-label', 'Delete ' + p.code);
-    del.addEventListener('click', () => deleteFace(p.code));
-    if (p.label) {
-      const tag = document.createElement('span');
-      tag.className = 'tag-' + p.label;
-      tag.textContent = p.label + ' ' + p.score;
-      chip.appendChild(tag);
-    }
-    chip.appendChild(del);
-    return chip;
-  }));
+  if (!g.enabled && g.error) showFaceIdMsg('Yüz tanıma kapalı: ' + g.error, true);
+  // faces enrolled with the old method are recognised poorly: say who, once
+  const old = g.people.filter((p) => p.aligned === false).map((p) => p.code);
+  if (old.join(',') !== lastOldKey) {
+    lastOldKey = old.join(',');
+    if (old.length) showFaceIdMsg('Eski yöntemle kayıtlı: ' + old.join(', ') + '. Doğru tanıma için yeniden kaydedin.', true);
+  }
 }
 
 async function faceIdPost(path, code, extra) {
@@ -1739,39 +2187,27 @@ function updateFaceIdFromStatus(face) {
   if (!galleryLoaded) { loadGallery(); return; }
   const err = galleryEnabled && face.identity === false ? face.identity_error : null;
   if (err === lastIdError) return;
-  if (err) showFaceIdMsg('Face ID error: ' + err, true);
+  if (err) showFaceIdMsg('Yüz tanıma hatası: ' + err, true);
   else if (lastIdError) showFaceIdMsg(FACE_ID_HINT, false);
   lastIdError = err;
 }
 
 async function enrollFace() {
   const code = faceCode.value.trim();
-  if (!code) { showFaceIdMsg('Type a participant code first.', true); return; }
+  if (!code) { showFaceIdMsg('Önce bir katılımcı kodu yazın.', true); return; }
   if (btnEnroll.disabled) return;
   btnEnroll.disabled = true;  // the robot collects several frames: no double submit
-  showFaceIdMsg('Enrolling ' + code + ': look at the camera and hold still...', false);
+  showFaceIdMsg(code + ' kaydediliyor: kameraya bakın ve kıpırdamayın...', false);
   try {
     const res = await faceIdPost('/faces/enroll', code);
-    if (!res.ok) { showFaceIdMsg(res.error || 'Enroll failed.', true); loadGallery(); return; }  // header may be stale
-    showFaceIdMsg('Enrolled ' + res.code + ' (' + res.samples + (res.samples > 1 ? ' samples).' : ' sample).'), false);
+    if (!res.ok) { showFaceIdMsg(res.error || 'Kayıt başarısız.', true); loadGallery(); return; }  // header may be stale
+    showFaceIdMsg(res.code + ' kaydedildi (' + res.samples + ' örnek).', false);
     renderGallery(res);
+    loadMission();  // the people rows below
   } catch (_) {
-    showFaceIdMsg('Enroll failed: disconnected.', true);
+    showFaceIdMsg('Kayıt başarısız: bağlantı koptu.', true);
   } finally {
     btnEnroll.disabled = !galleryEnabled;
-  }
-}
-
-async function deleteFace(code) {
-  stopNow();  // a drive key released while the dialog is open would never reach the page
-  if (!confirm('Delete ' + code + '? Their stored face embedding is removed.')) return;
-  try {
-    const res = await faceIdPost('/faces/delete', code);
-    if (res.error) { showFaceIdMsg(res.error, true); loadGallery(); return; }
-    showFaceIdMsg(res.ok ? 'Deleted ' + code + '.' : code + ' was not enrolled.', !res.ok);
-    renderGallery(res);
-  } catch (_) {
-    showFaceIdMsg('Delete failed: disconnected.', true);
   }
 }
 
@@ -1786,7 +2222,7 @@ const sysMsg = document.getElementById('sysMsg');
 function fmtDuration(s) {
   if (s === null || s === undefined) return '--';
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-  return h > 0 ? h + 'h ' + String(m).padStart(2, '0') + 'm' : m + 'm';
+  return h > 0 ? h + ' sa ' + String(m).padStart(2, '0') + ' dk' : m + ' dk';
 }
 function fmtNum(v, unit, digits) {
   const n = v === null || v === undefined || v === '' ? NaN : Number(v);
@@ -1797,6 +2233,12 @@ function setStat(id, text, state) {
   el.textContent = text;
   el.classList.toggle('ok', state === 'ok');
   el.classList.toggle('err', state === 'err');
+  const box = el.closest('.stat');
+  if (box && 'meter' in box.dataset) {  // percentage boxes: the bar along the bottom follows the value
+    const n = parseFloat(text);
+    box.style.setProperty('--pct', Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0);
+    box.classList.toggle('is-err', state === 'err');
+  }
 }
 function setSysMsg(text, isErr) {
   sysMsg.textContent = text;
@@ -1810,9 +2252,9 @@ function renderSystem(s) {
   const b = s.battery || {};
   const low = b.present && has(b.percentage) && b.percentage <= BAT_LOW_PCT;
   setStat('batPct', b.present ? fmtNum(b.percentage, '%') : '--', low ? 'err' : null);
-  const power = b.present && b.charging === true ? 'Charging' : b.present && b.charging === false ? 'On battery' : '--';
-  setStat('batCharging', power, power === 'Charging' ? 'ok' : null);
-  setStat('batTime', power === 'On battery' ? fmtDuration(b.time_to_empty_s) : '--');
+  const power = b.present && b.charging === true ? 'Şarjda' : b.present && b.charging === false ? 'Bataryada' : '--';
+  setStat('batCharging', power, power === 'Şarjda' ? 'ok' : null);
+  setStat('batTime', power === 'Bataryada' ? fmtDuration(b.time_to_empty_s) : '--');
   setStat('batTemp', b.present ? fmtNum(b.temperature_c, ' °C', 1) : '--');
   setStat('sysCpu', fmtNum(s.cpu_pct, '%'));
   setStat('sysTemp', fmtNum(s.cpu_temp_c, ' °C', 1), has(s.cpu_temp_c) && s.cpu_temp_c >= CPU_HOT_C ? 'err' : null);
@@ -1822,34 +2264,34 @@ function renderSystem(s) {
   const pct = b.present ? fmtNum(b.percentage, '%') : '--';
   const bootMode = !b.present && b.usb_mode === 'boot';
   if (bootMode) {  // say why the battery boxes are empty, instead of leaving "--"
-    setStat('batPct', 'Boot mode', 'err');
-    setStat('batCharging', 'Unknown');
+    setStat('batPct', 'Boot modu', 'err');
+    setStat('batCharging', 'Bilinmiyor');
   }
-  document.getElementById('sysState').textContent = bootMode ? 'Battery not readable'
-    : pct + (pct !== '--' && power === 'Charging' ? ' · charging' : '');
-  setBatChip(bootMode ? 'Battery: boot mode' : 'Battery ' + pct + (pct !== '--' && power === 'Charging' ? ' · charging' : ''),
+  document.getElementById('sysState').textContent = bootMode ? 'Batarya okunamıyor'
+    : pct + (pct !== '--' && power === 'Şarjda' ? ' · şarjda' : '');
+  setBatChip(bootMode ? 'Batarya: boot modu' : 'Batarya ' + pct + (pct !== '--' && power === 'Şarjda' ? ' · şarjda' : ''),
              low || bootMode ? 'err' : b.present ? 'ok' : '');
 
   // Sentences first (problems in red, else a plain note), then the detail fragments joined by " · ".
   const alerts = [];
   let note = '';
   if (s.error) alerts.push(s.error);
-  else if (bootMode) alerts.push('Battery board is in boot mode (USB 16d0:0557), not running its firmware: the battery cannot be read and the robot probably runs only from the charger. Unplugging the charger can switch the robot off, and the wheels may get no power. Power-cycle the battery; if it stays in boot mode, update the battery firmware.');
-  else if (!b.present) note = 'No battery detected.';
-  if (low) alerts.push('Battery low: charge soon.');
-  if (has(s.health_status) && s.health_status !== 'ok') alerts.push('Device health reports: ' + s.health_status + '.');
-  if (has(s.cpu_temp_c) && s.cpu_temp_c >= CPU_HOT_C) alerts.push('CPU is hot.');
+  else if (bootMode) alerts.push('Batarya kartı boot modunda (USB 16d0:0557), yazılımı çalışmıyor: batarya okunamıyor ve robot büyük ihtimalle yalnızca şarj aletinden besleniyor. Şarj aletini çıkarmak robotu kapatabilir, tekerlere güç gitmeyebilir. Bataryayı kapatıp açın; boot modunda kalırsa batarya yazılımını güncelleyin.');
+  else if (!b.present) note = 'Batarya bulunamadı.';
+  if (low) alerts.push('Batarya az: yakında şarj edin.');
+  if (has(s.health_status) && s.health_status !== 'ok') alerts.push('Cihaz sağlığı: ' + s.health_status + '.');
+  if (has(s.cpu_temp_c) && s.cpu_temp_c >= CPU_HOT_C) alerts.push('CPU çok sıcak.');
 
   const details = [];
-  if (has(b.power_w)) details.push('Draw ' + fmtNum(b.power_w, ' W', 1));
+  if (has(b.power_w)) details.push('Çekiş ' + fmtNum(b.power_w, ' W', 1));
   if (b.present) {
-    details.push('Cell ' + fmtNum(b.cell_voltage, ' V', 2), 'Input ' + fmtNum(b.input_voltage, ' V', 2),
-                 'Current ' + fmtNum(b.current_a, ' A', 2), 'Cycles ' + fmtNum(b.cycle_count, ''));
+    details.push('Hücre ' + fmtNum(b.cell_voltage, ' V', 2), 'Giriş ' + fmtNum(b.input_voltage, ' V', 2),
+                 'Akım ' + fmtNum(b.current_a, ' A', 2), 'Döngü ' + fmtNum(b.cycle_count, ''));
   }
   if (has(s.gpu_pct)) details.push('GPU ' + fmtNum(s.gpu_pct, '%'));
-  if (has(s.load1)) details.push('Load ' + fmtNum(s.load1, '', 2));
-  if (has(s.disk_free_gb)) details.push(fmtNum(s.disk_free_gb, ' GB', 1) + ' free');
-  details.push('Up ' + fmtDuration(s.uptime_s));
+  if (has(s.load1)) details.push('Yük ' + fmtNum(s.load1, '', 2));
+  if (has(s.disk_free_gb)) details.push(fmtNum(s.disk_free_gb, ' GB', 1) + ' boş');
+  details.push('Açık ' + fmtDuration(s.uptime_s));
   if (s.jetpack && s.jetpack !== 'ND') details.push('JetPack ' + s.jetpack);
 
   const lead = alerts.concat(note ? [note] : []);
@@ -1858,7 +2300,7 @@ function renderSystem(s) {
 }
 
 // Energy profile: CPU cores / top clock and how often faces are checked (power_profile.py).
-const PWR_NAMES = { performance: 'Performance', balanced: 'Balanced', saver: 'Saver' };
+const PWR_NAMES = { performance: 'Performans', balanced: 'Dengeli', saver: 'Tasarruf' };
 const pwrMsg = document.getElementById('pwrMsg');
 const PWR_HINT = pwrMsg.textContent;
 const btnPwrAuto = document.getElementById('btn-pwr-auto');
@@ -1872,8 +2314,8 @@ function renderPower(p) {
   if (pwrBusy) return;
   if (!p || !p.profile) {  // the server has no energy profiles (old server or no power module)
     for (const b of pwrButtons()) b.disabled = true;
-    document.getElementById('pwrState').textContent = 'off';
-    if (!pwrMissing) showPwrMsg('Energy profiles unavailable: the robot\'s server has no CPU control.', true);
+    document.getElementById('pwrState').textContent = 'kapalı';
+    if (!pwrMissing) showPwrMsg('Enerji profilleri yok: robotun sunucusu CPU ayarı yapamıyor.', true);
     pwrMissing = true;
     return;
   }
@@ -1882,7 +2324,7 @@ function renderPower(p) {
   for (const x of document.querySelectorAll('#pwrRow [data-pwr]')) {
     const on = x.dataset.pwr === p.profile;
     const lv = (p.levels || {})[x.dataset.pwr];  // the robot's own numbers for this profile
-    if (lv) x.querySelector('small').textContent = lv.cores + ' cores · ' + lv.max_mhz + ' MHz';
+    if (lv) x.querySelector('small').textContent = lv.cores + ' çekirdek · ' + lv.max_mhz + ' MHz';
     x.disabled = false;
     x.classList.toggle('active', on);
     x.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -1890,8 +2332,8 @@ function renderPower(p) {
   btnPwrAuto.disabled = false;
   btnPwrAuto.classList.toggle('active', !!p.auto_saver);
   btnPwrAuto.setAttribute('aria-pressed', p.auto_saver ? 'true' : 'false');
-  const hw = has(p.cores_online) && has(p.max_mhz) ? ' · ' + p.cores_online + ' cores · ' + p.max_mhz + ' MHz' : '';
-  document.getElementById('pwrState').textContent = (PWR_NAMES[p.active] || '--') + (p.auto_active ? ' · low battery' : '') + hw;
+  const hw = has(p.cores_online) && has(p.max_mhz) ? ' · ' + p.cores_online + ' çekirdek · ' + p.max_mhz + ' MHz' : '';
+  document.getElementById('pwrState').textContent = (PWR_NAMES[p.active] || '--') + (p.auto_active ? ' · batarya az' : '') + hw;
   if (p.error) { showPwrMsg(p.error, true); pwrSrvErr = true; }
   else if (pwrSrvErr) { showPwrMsg(PWR_HINT, false); pwrSrvErr = false; }  // the robot's problem cleared
 }
@@ -1906,29 +2348,29 @@ async function setPower(body, failText, doneText) {
     if (!res.ok) showPwrMsg(res.error || failText, true);
     else showPwrMsg(doneText, false);
   } catch (_) {
-    showPwrMsg(failText + ': disconnected.', true);
+    showPwrMsg(failText + ': bağlantı koptu.', true);
   } finally {
     pwrBusy = false;
     if (pwrData) renderPower(pwrData); else for (const b of pwrButtons()) b.disabled = false;
   }
 }
 for (const b of document.querySelectorAll('#pwrRow [data-pwr]')) {
-  b.addEventListener('click', () => setPower({ profile: b.dataset.pwr }, 'Profile not changed',
-    PWR_NAMES[b.dataset.pwr] + ' profile on.'));
+  b.addEventListener('click', () => setPower({ profile: b.dataset.pwr }, 'Profil değişmedi',
+    PWR_NAMES[b.dataset.pwr] + ' profili açık.'));
 }
 btnPwrAuto.addEventListener('click', () => {
   if (!pwrData) return;
   const on = !pwrData.auto_saver;
-  setPower({ auto_saver: on }, on ? 'Not turned on' : 'Not turned off',
-    on ? 'Saver on low battery: on. At ' + BAT_LOW_PCT + '% or less on battery the robot switches to Saver, and back when it charges.'
-       : 'Saver on low battery: off.');
+  setPower({ auto_saver: on }, on ? 'Açılamadı' : 'Kapatılamadı',
+    on ? 'Batarya azalınca Tasarruf: açık. Bataryada %' + BAT_LOW_PCT + ' ve altında robot Tasarruf\'a geçer, şarj olunca geri döner.'
+       : 'Batarya azalınca Tasarruf: kapalı.');
 });
 
 function clearSystem() {  // never leave old numbers under a "disconnected" message
   for (const id of SYS_STATS) setStat(id, '--');
   document.getElementById('sysState').textContent = '--';
   document.getElementById('pwrState').textContent = '--';
-  setBatChip('Battery --', '');
+  setBatChip('Batarya --', '');
 }
 function setBatChip(text, state) {
   document.getElementById('batChip').textContent = text;
@@ -1943,7 +2385,7 @@ async function pollSystem() {
     renderSystem(await (await fetch('/system')).json());
   } catch (_) {
     clearSystem();
-    setSysMsg('Battery & system info unavailable: disconnected.', true);
+    setSysMsg('Batarya ve sistem bilgisi yok: bağlantı koptu.', true);
   } finally {
     systemLoading = false;
   }
@@ -1985,15 +2427,15 @@ function headingDeg(theta) {  // 0 = the direction at reset, left turns positive
 }
 
 function renderOdom(o) {
-  const err = !o ? 'Odometry is not running on the robot.'
-    : !o.ok ? 'No wheel encoder data yet: is the robot powered and the duckiebot-interface running?' : null;
+  const err = !o ? 'Odometri robotta çalışmıyor.'
+    : !o.ok ? 'Teker enkoderinden veri yok: robot açık ve duckiebot-interface çalışıyor mu?' : null;
   if (err !== lastOdomError) {
     if (err) showOdomMsg(err, true);
     else if (lastOdomError) showOdomMsg(ODOM_HINT, false, true);
     lastOdomError = err;
   }
   document.getElementById('odomState').textContent =
-    !o ? 'off' : !o.ok ? 'no data' : o.source === 'gyro' ? 'encoders + gyro' : 'encoders only';
+    !o ? 'kapalı' : !o.ok ? 'veri yok' : o.source === 'gyro' ? 'enkoder + jiroskop' : 'yalnız enkoder';
   if (!o || !o.ok) { clearOdomStats(); pose = null; drawMap(); return; }
   if (lastDistance !== null && o.distance < lastDistance - 1e-6) trail.length = 0;  // reset from another page
   lastDistance = o.distance;
@@ -2014,7 +2456,7 @@ function clearOdom() {  // never leave the robot drawn under a "disconnected" me
   pose = null;
   drawMap();
   if (lastOdomError !== 'disconnected') {
-    showOdomMsg('Position unavailable: disconnected.', true);
+    showOdomMsg('Konum yok: bağlantı koptu.', true);
     lastOdomError = 'disconnected';
   }
 }
@@ -2155,14 +2597,14 @@ async function resetOdom() {
   btnOdomReset.disabled = true;  // no double submit
   try {
     const res = await (await fetch('/odom/reset', { method: 'POST' })).json();
-    if (!res.ok) { showOdomMsg(res.error || 'Reset failed.', true); return; }
+    if (!res.ok) { showOdomMsg(res.error || 'Sıfırlanamadı.', true); return; }
     trail.length = 0;
     pose = null;
     lastDistance = null;
     renderOdom(res.odom);
-    showOdomMsg('Position reset: this spot is the new start point, facing up.', false);
+    showOdomMsg('Konum sıfırlandı: burası yeni başlangıç, yukarı bakıyor.', false);
   } catch (_) {
-    showOdomMsg('Reset failed: disconnected.', true);
+    showOdomMsg('Sıfırlanamadı: bağlantı koptu.', true);
   } finally {
     btnOdomReset.disabled = false;
   }
@@ -2228,16 +2670,15 @@ function updateRouteUi() {
   const st = runStatus ? runStatus.state : 'idle';
   const pts = shownRoute();
   document.getElementById('routeState').textContent =
-    st === 'running' && runStatus.loop ? 'corridor: lap ' + (runStatus.laps + 1)
-    : st === 'running' ? 'driving: point ' + Math.min(runStatus.index + 1, runStatus.total) + ' of ' + runStatus.total
-    : st === 'paused' ? 'paused at point ' + (runStatus.index + 1) + ' of ' + runStatus.total
-    : st === 'waiting' ? 'obstacle: waiting'
-    : pts.length ? pts.length + (pts.length > 1 ? ' points · ' : ' point · ') + fmtNum(routeLength(pts), ' m', 2)
-    : 'empty';
+    st === 'running' && runStatus.loop ? 'ileri-geri: tur ' + (runStatus.laps + 1)
+    : st === 'running' ? 'sürüyor: nokta ' + Math.min(runStatus.index + 1, runStatus.total) + '/' + runStatus.total
+    : st === 'paused' ? 'duraklatıldı: nokta ' + (runStatus.index + 1) + '/' + runStatus.total
+    : st === 'waiting' ? 'engel: bekliyor'
+    : pts.length ? pts.length + ' nokta · ' + fmtNum(routeLength(pts), ' m', 2)
+    : 'boş';
   btnRouteStart.disabled = active;
-  document.getElementById('btn-corridor-start').disabled = active;  // declared further down
   btnRoutePause.disabled = !active;
-  btnRoutePause.textContent = st === 'paused' ? 'Resume' : 'Pause';
+  btnRoutePause.textContent = st === 'paused' ? 'Devam' : 'Duraklat';
   for (const b of [btnModePoints, btnModeDraw, document.getElementById('btn-route-undo'),
                    document.getElementById('btn-route-clear'), ...document.querySelectorAll('#shapeRow .btn')]) {
     b.disabled = active;
@@ -2284,7 +2725,7 @@ function pickPoint(m) {
 
 mapCanvas.addEventListener('pointerdown', (e) => {
   if (!mapView || e.button > 0) return;
-  if (routeActive()) { showRouteMsg('The robot is driving the route: stop or let it finish to edit.', false); return; }
+  if (routeActive()) { showRouteMsg('Robot rotayı sürüyor: düzenlemek için durdurun ya da bitmesini bekleyin.', false); return; }
   e.preventDefault();
   const m = mapPoint(e);
   if (mapMode === 'draw') {
@@ -2294,7 +2735,7 @@ mapCanvas.addEventListener('pointerdown', (e) => {
     if (k >= 0) {
       mapDrag = { kind: 'move', index: k, moved: false };  // an undo step only once it really moves
     } else if (route.length >= ROUTE_MAX_POINTS) {
-      showRouteMsg('The route is full (' + ROUTE_MAX_POINTS + ' points).', true);
+      showRouteMsg('Rota dolu (' + ROUTE_MAX_POINTS + ' nokta).', true);
       return;
     } else {
       setRoute(route.concat([{ x: snap(m.x), y: snap(m.y) }]));
@@ -2333,7 +2774,7 @@ function endMapDrag() {
     if (pts.length && Math.hypot(pts[0].x, pts[0].y) < DRAW_MIN_GAP_M) pts.shift();  // it starts at the robot anyway
     if (pts.length) {
       setRoute(pts);
-      showRouteMsg('Line drawn: ' + pts.length + ' points. The robot first drives from the green dot to its start.', false);
+      showRouteMsg('Çizgi çizildi: ' + pts.length + ' nokta. Robot önce yeşil noktadan çizginin başına gider.', false);
     }
   }
   drawMap();
@@ -2387,11 +2828,11 @@ function shapePoints(name, s) {
   }[name];
   return pts.map((p) => ({ x: Math.round(p.x * 1000) / 1000, y: Math.round(p.y * 1000) / 1000 }));
 }
-const SHAPE_NAMES = { square: 'Square', triangle: 'Triangle', circle: 'Circle', outback: 'Out & back', figure8: 'Figure 8' };
+const SHAPE_NAMES = { square: 'Kare', triangle: 'Üçgen', circle: 'Daire', outback: 'Git-Dön', figure8: 'Sekiz' };
 for (const b of document.querySelectorAll('#shapeRow .btn')) {
   b.addEventListener('click', () => {
     setRoute(shapePoints(b.dataset.shape, Number(routeSize.value)), b.dataset.shape);
-    showRouteMsg(SHAPE_NAMES[b.dataset.shape] + ', ' + Number(routeSize.value).toFixed(2) + ' m. Place the robot with room around it, then Start route.', false);
+    showRouteMsg(SHAPE_NAMES[b.dataset.shape] + ', ' + Number(routeSize.value).toFixed(2) + ' m. Robotun çevresinde boş yer bırakıp Rotayı Başlat\'a basın.', false);
   });
 }
 routeSize.addEventListener('input', () => {
@@ -2428,20 +2869,20 @@ async function routePost(path, body) {
 }
 
 async function startRoute() {
-  if (!route.length) { showRouteMsg('Make a route first: pick a shape, click points on the map, or draw a line.', true); return; }
+  if (!route.length) { showRouteMsg('Önce bir rota yapın: şekil seçin, haritaya nokta ekleyin ya da çizin.', true); return; }
   if (btnRouteStart.disabled) return;
   btnRouteStart.disabled = true;  // no double submit
   driveQuiet();  // else the drive heartbeat sends a stop, which ends the run
   try {
     const res = await routePost('/route/start', { points: route.map((p) => [p.x, p.y]), speed: Number(routeSpeed.value) });
-    if (!res.ok) { showRouteMsg(res.error || 'Start failed.', true); return; }
+    if (!res.ok) { showRouteMsg(res.error || 'Başlatılamadı.', true); return; }
     trail.length = 0;
     pose = null;
     lastDistance = null;
     runStatus = res.route;
-    showRouteMsg('Driving the route. STOP or Space stops it at any time.', false);
+    showRouteMsg('Robot rotayı sürüyor. STOP ya da Boşluk her an durdurur; yön tuşu elle devralır.', false);
   } catch (_) {
-    showRouteMsg('Start failed: disconnected.', true);
+    showRouteMsg('Başlatılamadı: bağlantı koptu.', true);
   } finally {
     updateRouteUi();
     drawMap();
@@ -2449,16 +2890,7 @@ async function startRoute() {
 }
 btnRouteStart.addEventListener('click', startRoute);
 
-// Who goes first (HRI yield behaviour): its state comes with /status, the table from /hri/status.
-const hriState = document.getElementById('hriState');
-const hriMsg = document.getElementById('hriMsg');
-const hriPeople = document.getElementById('hriPeople');
-const hriLog = document.getElementById('hriLog');
-const btnHriToggle = document.getElementById('btn-hri-toggle');
-const btnCorridor = document.getElementById('btn-corridor-start');
-const corridorLen = document.getElementById('corridorLen');
-const HRI_HINT = hriMsg.textContent;
-const HRI_STATES = { idle: 'watching', stop: 'stopped', observe: 'watching', yield_good: 'blue yield', let_pass: 'letting them pass', pass: 'going', go: 'red pass' };
+// Encounter scores (Kişiler tab): helpers shared by the people rows.
 let missionCfg = null;
 function nextHriScore(v) {  // tap cycle of one encounter: + (empty) -> +1 yielded -> 0 did not yield -> removed
   if (v === null) return 1;
@@ -2470,150 +2902,18 @@ function fmtHriVal(v) {
   const n = Number(v);
   return n > 0 ? '+' + (Number.isInteger(n) ? n : Number(n.toFixed(2))) : '0';
 }
-let hriData = null, hriSeen = null, hriLoading = false, hriBusy = false, hriLastMsg = '';
-function showHriMsg(text, isErr) {
-  hriMsg.textContent = text;
-  hriMsg.classList.toggle('err', !!isErr);
-}
-function renderHriBrief(h) {
-  if (!h) {  // no yield behaviour on the robot (face recognition off): the table says why
-    hriState.textContent = 'off';
-    if (!hriData) loadHri(null);
-    return;
-  }
-  hriState.textContent = !h.enabled ? 'off'
-    : h.state === 'idle' ? 'watching' : (h.person || 'someone') + ': ' + (HRI_STATES[h.state] || h.state);
-  if (h.message && h.message !== hriLastMsg) { hriLastMsg = h.message; showHriMsg(h.message, false); }
-  if (h.n !== hriSeen) loadHri(h.n);
-}
-async function loadHri(n) {
-  if (hriLoading) return;  // no piling up while the robot is slow; the next poll asks again
-  hriLoading = true;
-  try {
-    renderHri(await (await fetch('/hri/status')).json());
-    hriSeen = n;  // only once loaded: a failed load is tried again on the next poll
-  } catch (_) {}
-  finally { hriLoading = false; }
-}
-function renderHri(d) {
-  hriData = d;
-  btnHriToggle.disabled = !d.available;
-  btnHriToggle.classList.toggle('active', !!d.enabled);
-  btnHriToggle.setAttribute('aria-pressed', d.enabled ? 'true' : 'false');
-  document.getElementById('btn-hri-reset').disabled = !d.available;
-  if (!d.available) { showHriMsg('Yield behaviour off: ' + (d.error || 'needs face recognition') + '.', true); }
-  hriPeople.replaceChildren(...(d.people || []).map((p) => {
-    const row = document.createElement('div');
-    row.className = 'hri-person';
-    const dot = document.createElement('span');
-    dot.className = 'dot';
-    dot.style.background = personColor(p.code);
-    const name = document.createElement('strong');
-    name.textContent = p.code;
-    const score = document.createElement('span');
-    score.className = 'hri-score' + (p.label ? ' tag-' + p.label : '');
-    const needN = p.min_encounters || 5;
-    score.textContent = p.score === null ? 'no score yet'
-      : (p.yielded !== undefined ? p.yielded : Math.round(p.total)) + '/' + p.window_count + ' yielded'
-        + (p.label === 'good' ? ' · Good' : p.label === 'bad' ? ' · Bad' : ' · new, needs ' + needN);
-    const slots = document.createElement('span');
-    slots.className = 'hri-slots';
-    slots.setAttribute('role', 'group');
-    slots.setAttribute('aria-label', 'Last encounter scores of ' + p.code + ', oldest first');
-    const win = p.window || 5;
-    const shown = p.scores.length < win ? p.scores.concat([null]) : p.scores;
-    shown.forEach((v, k) => {
-      const b = document.createElement('button');
-      b.className = 'btn' + (v === null ? ' empty' : v > 0 ? ' tag-good' : ' tag-bad');
-      b.textContent = fmtHriVal(v);
-      const said = v === null ? '' : (v > 0 ? 'yielded (+1)' : 'did not yield (0)');
-      b.title = v === null ? 'Add an encounter score' : 'Encounter ' + (k + 1) + ': ' + said + '. Tap to change.';
-      b.setAttribute('aria-label', v === null ? 'Add an encounter for ' + p.code : 'Encounter ' + (k + 1) + ' of ' + p.code + ', ' + said);
-      b.addEventListener('click', () => setHriScore(p.code, k, nextHriScore(v)));
-      slots.appendChild(b);
-    });
-    row.append(dot, name, score, slots);
-    return row;
-  }));
-  const log = d.log || [];
-  hriLog.style.display = log.length ? '' : 'none';
-  hriLog.replaceChildren(...log.map((e) => {
-    const li = document.createElement('li');
-    li.textContent = e.time.slice(11) + ' ' + e.person + ' ' + e.person_did + ', robot ' + e.robot
-      + (e.encounter_score === null || e.encounter_score === undefined ? '' : ' · score ' + fmtHriVal(e.encounter_score))
-      + (e.score_after === null || e.score_after === undefined ? '' : ', now ' + Number(e.score_after).toFixed(2) + (e.label_after ? ' (' + e.label_after + ')' : ''));
-    return li;
-  }));
-}
-async function hriPost(path, body, failText) {
-  try {
-    const res = await routePost(path, body);
-    if (!res.ok) { showHriMsg(res.error || failText, true); return null; }
-    renderHri(res);
-    loadGallery();  // the Faces chips show the labels too
-    return res;
-  } catch (_) {
-    showHriMsg(failText + ': disconnected.', true);
-    return null;
-  }
-}
-async function setHriScore(code, index, score) {
-  if (hriBusy) return;  // a double tap must not change two scores
-  hriBusy = true;
-  for (const b of hriPeople.querySelectorAll('.hri-slots .btn')) b.disabled = true;
-  try {
-    if (await hriPost('/hri/score', { code, index, score }, 'Score not saved')) {
-      showHriMsg(score === null ? 'Encounter ' + (index + 1) + ' of ' + code + ' removed.' : code + ': encounter ' + (index + 1) + ' set to ' + score + '.', false);
-    } else if (hriData) {
-      renderHri(hriData);  // buttons back
-    }
-  } finally {
-    hriBusy = false;
-  }
-}
-btnHriToggle.addEventListener('click', async () => {
-  if (!hriData) return;
-  const on = !hriData.enabled;
-  if (await hriPost('/hri/enable', { enabled: on }, on ? 'Not turned on' : 'Not turned off')) {
-    showHriMsg(on ? HRI_HINT : 'Yield behaviour off: the robot only stops for obstacles.', false);
-  }
-});
-document.getElementById('btn-hri-reset').addEventListener('click', async () => {
-  stopNow();  // a drive key released while the dialog is open would never reach the page
-  if (!confirm('Reset the yield scores of everyone?')) return;
-  if (await hriPost('/hri/reset', {}, 'Reset failed')) showHriMsg('Scores reset: everyone starts new.', false);
-});
-corridorLen.addEventListener('input', () => {
-  document.getElementById('corridorLenLabel').textContent = Number(corridorLen.value).toFixed(1) + ' m';
-});
-btnCorridor.addEventListener('click', async () => {
-  if (btnCorridor.disabled) return;
-  btnCorridor.disabled = true;  // no double submit
-  driveQuiet();  // else the drive heartbeat sends a stop, which ends the run
-  try {
-    const res = await routePost('/hri/corridor', { length: Number(corridorLen.value), speed: Number(routeSpeed.value) });
-    if (!res.ok) { showRouteMsg(res.error || 'Start failed.', true); return; }
-    trail.length = 0;
-    pose = null;
-    lastDistance = null;
-    runStatus = res.route;
-    showRouteMsg('Driving the corridor there and back. STOP or Space stops it at any time.', false);
-  } catch (_) {
-    showRouteMsg('Start failed: disconnected.', true);
-  } finally {
-    updateRouteUi();
-    drawMap();
-  }
-});
+let hriData = null;
+function renderHri(d) { hriData = d; }
 btnRoutePause.addEventListener('click', async () => {
   const resume = runStatus && runStatus.state === 'paused';
   btnRoutePause.disabled = true;
   try {
+    if (resume) driveQuiet();  // else a held key's heartbeat pauses it again at once
     const res = await routePost(resume ? '/route/resume' : '/route/pause');
-    if (!res.ok) showRouteMsg(res.error || (resume ? 'Resume failed.' : 'Pause failed.'), true);
+    if (!res.ok) showRouteMsg(res.error || (resume ? 'Devam ettirilemedi.' : 'Duraklatılamadı.'), true);
     else renderRun(res.route);
   } catch (_) {
-    showRouteMsg((resume ? 'Resume' : 'Pause') + ' failed: disconnected.', true);
+    showRouteMsg((resume ? 'Devam ettirilemedi' : 'Duraklatılamadı') + ': bağlantı koptu.', true);
   } finally {
     updateRouteUi();
   }
@@ -2630,7 +2930,9 @@ function showSavedMsg(text, isErr) {
   routeSavedMsg.classList.toggle('err', !!isErr);
 }
 function renderRoutes(list) {
-  document.getElementById('routeSavedState').textContent = list.length ? list.length + ' saved' : 'none';
+  planRoutes = list;
+  if (typeof renderPlanSaved === 'function') renderPlanSaved();
+  document.getElementById('routeSavedState').textContent = list.length ? list.length + ' kayıtlı' : 'yok';
   routeList.style.display = list.length ? '' : 'none';
   routeList.replaceChildren(...list.map((r) => {
     const chip = document.createElement('span');
@@ -2638,23 +2940,24 @@ function renderRoutes(list) {
     const load = document.createElement('button');
     load.className = 'btn';
     load.textContent = r.name;
-    load.title = 'Load ' + r.name + ' (' + r.points.length + ' points)';
+    load.title = r.name + ' rotasını yükle (' + r.points.length + ' nokta)';
     load.addEventListener('click', () => {
-      if (routeActive()) { showSavedMsg('The robot is driving a route: stop it first.', true); return; }
+      if (routeActive()) { showSavedMsg('Robot bir rota sürüyor: önce durdurun.', true); return; }
       setRoute(r.points.map((p) => ({ x: p[0], y: p[1] })));
       routeName.value = r.name;
-      showSavedMsg('Loaded ' + r.name + '.', false);
+      showSavedMsg(r.name + ' yüklendi.', false);
     });
     const del = document.createElement('button');
     del.className = 'btn';
-    del.textContent = '×';
-    del.title = 'Delete ' + r.name;
-    del.setAttribute('aria-label', 'Delete ' + r.name);
+    del.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#i-x"/></svg>';
+    del.title = r.name + ' rotasını sil';
+    del.setAttribute('aria-label', r.name + ' rotasını sil');
     del.addEventListener('click', () => deleteRoute(r.name));
     chip.append(load, del);
     return chip;
   }));
 }
+var planRoutes = [], planRoutesErr = '';  // the saved routes, for the mission plan
 let routesLoading = false;
 let routesLoaded = false;
 function setSavedEnabled(on) { routeName.disabled = btnRouteSave.disabled = !on; }
@@ -2665,84 +2968,87 @@ async function loadRoutes() {
     const res = await (await fetch('/route/list')).json();
     routesLoaded = true;
     setSavedEnabled(res.ok);
-    if (res.ok) renderRoutes(res.routes);
-    else { renderRoutes([]); document.getElementById('routeSavedState').textContent = 'off'; showSavedMsg('Saved routes unavailable: routes are not running on the robot.', true); }
+    if (res.ok) { planRoutesErr = ''; renderRoutes(res.routes); }
+    else { planRoutesErr = 'Kayıtlı rotalar okunamadı: robotta rota sürücü çalışmıyor.'; renderRoutes([]); document.getElementById('routeSavedState').textContent = 'kapalı'; showSavedMsg('Kayıtlı rotalar yok: robotta rota sürücü çalışmıyor.', true); }
   } catch (_) {
+    planRoutesErr = 'Kayıtlı rotalar okunamadı: bağlantı yok.';
     renderRoutes([]);
     document.getElementById('routeSavedState').textContent = '--';
-    showSavedMsg('Saved routes unavailable: disconnected.', true);
+    showSavedMsg('Kayıtlı rotalar okunamadı: bağlantı koptu.', true);
   } finally {
     routesLoading = false;
   }
 }
 async function saveRoute() {
   const name = routeName.value.trim();
-  if (!name) { showSavedMsg('Type a route name first.', true); return; }
-  if (!route.length) { showSavedMsg('There is no route to save yet.', true); return; }
+  if (!name) { showSavedMsg('Önce bir rota adı yazın.', true); return; }
+  if (!route.length) { showSavedMsg('Kaydedilecek rota yok.', true); return; }
   if (btnRouteSave.disabled) return;
   btnRouteSave.disabled = true;
   try {
     const res = await routePost('/route/save', { name, points: route.map((p) => [p.x, p.y]) });
-    if (!res.ok) { showSavedMsg(res.error || 'Save failed.', true); return; }
+    if (!res.ok) { showSavedMsg(res.error || 'Kaydedilemedi.', true); return; }
     renderRoutes(res.routes);
-    showSavedMsg('Saved ' + name + '.', false);
+    showSavedMsg(name + ' kaydedildi.', false);
   } catch (_) {
-    showSavedMsg('Save failed: disconnected.', true);
+    showSavedMsg('Kaydedilemedi: bağlantı koptu.', true);
   } finally {
     btnRouteSave.disabled = false;
   }
 }
 async function deleteRoute(name) {
   releaseKeys();  // a drive key released while the dialog is open would never reach the page
-  if (!confirm('Delete the saved route ' + name + '?')) return;
+  if (!confirm(name + ' kayıtlı rotası silinsin mi?')) return;
   try {
     const res = await routePost('/route/delete', { name });
-    if (!res.ok) { showSavedMsg(res.error || 'Delete failed.', true); return; }
+    if (!res.ok) { showSavedMsg(res.error || 'Silinemedi.', true); return; }
     renderRoutes(res.routes);
-    showSavedMsg('Deleted ' + name + '.', false);
+    showSavedMsg(name + ' silindi.', false);
   } catch (_) {
-    showSavedMsg('Delete failed: disconnected.', true);
+    showSavedMsg('Silinemedi: bağlantı koptu.', true);
   }
 }
 btnRouteSave.addEventListener('click', saveRoute);
 routeName.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveRoute(); });
 
 // Mission tab: straight walk, 5-encounter analysis (+1 yielded / 0 did not), red/blue LED flashers, test lab, settings.
+// [key, name, kind, min, max, step, unit, what it does]. walk_loop is not here: every start says loop itself.
 const CFG_GROUPS = [
-  ['Hareket', [
-    ['walk_distance_m', 'Düz yürüme mesafesi (m)', 'number', 0.3, 5.0, 0.1],
-    ['walk_speed', 'Yürüme hızı', 'number', 0.15, 0.50, 0.05],
-    ['walk_loop', 'Koridor döngüsü (ileri-geri)', 'bool'],
-    ['encounter_speed', 'Karşılaşma geçiş hızı', 'number', 0.15, 0.40, 0.05],
-    ['safety_m', 'Güvenlik ToF sınırı (m)', 'number', 0.10, 0.40, 0.01],
+  ['Gidiş', 'i-path', 'Robotun görevde nasıl yürüdüğü.', [
+    ['walk_distance_m', 'Dönüş noktası', 'number', 0.3, 5.0, 0.1, 'm', "İleri-Geri'de robotun başlangıçtan gidip döndüğü mesafe."],
+    ['walk_speed', 'Gidiş hızı', 'number', 0.15, 0.50, 0.05, '', 'Normal yürüyüş hızı. Yüksek hız, kişiyi tanımak için daha az zaman demek.'],
+    ['encounter_speed', 'Karşılaşmada geçiş hızı', 'number', 0.15, 0.40, 0.05, '', 'Robot bir kişinin yanından geçerken kullandığı yavaş hız.'],
+    ['safety_m', 'Engel durma mesafesi', 'number', 0.10, 0.40, 0.01, 'm', 'Öndeki mesafe sensörü (ToF) bundan yakın bir engel görürse robot hemen durur.'],
   ]],
-  ['Algılama & Duruş', [
-    ['engage_m', 'Başlama mesafesi (m)', 'number', 0.5, 3.0, 0.1],
-    ['min_stop_s', 'En az durma süresi (s)', 'number', 0.3, 4.0, 0.1],
-    ['id_wait_s', 'Tanıma bekleme (s)', 'number', 1.0, 8.0, 0.5],
-    ['enroll_wait_s', 'Otomatik kayıt bekleme (s)', 'number', 2.0, 10.0, 0.5],
-    ['auto_enroll', 'Otomatik kişi kaydı', 'bool'],
-    ['cooldown_s', 'Aynı kişi bekleme (s)', 'number', 2.0, 15.0, 0.5],
+  ['Kişiyi fark etme ve durma', 'i-scan', 'Robot yolunda bir yüz görünce tanıdığı kişide durur; tanımadığına tanıyabileceği kadar yaklaşıp durur, gerekirse kaydeder.', [
+    ['engage_m', 'Fark etme mesafesi', 'number', 1.5, 3.0, 0.1, 'm', 'Yolunda bundan yakın bir yüz görünce robot fark eder: tanıdığı kişide durur, tanımadığına yaklaşır. Her zaman tanıma mesafesinden en az 0.5 m fazladır.'],
+    ['identify_m', 'Tanıma mesafesi', 'number', 0.5, 2.0, 0.1, 'm', "Tanınmayan bir yüze robot bu mesafeye kadar yavaşça yaklaşır, sonra durur. Yüz tanıma bu kamerada yaklaşık 1.2 m'den yakında çalışır. Fark etme mesafesi her zaman bundan en az 0.5 m fazladır."],
+    ['min_stop_s', 'En kısa duruş', 'number', 0.3, 4.0, 0.1, 's', 'Karşılaşma başlayınca robot en az bu kadar durur.'],
+    ['id_wait_s', 'Tanıma için bekleme', 'number', 1.0, 8.0, 0.5, 's', 'Kişiyi kayıtlı yüzlerle eşleştirmek için en fazla bu kadar bekler.'],
+    ['auto_enroll', 'Tanınmayan kişiyi kaydet', 'bool', null, null, null, '', 'Açıksa, tanınmayan yüz yeni bir katılımcı olarak otomatik kaydedilir.'],
+    ['enroll_wait_s', 'Otomatik kayıt için bekleme', 'number', 2.0, 10.0, 0.5, 's', 'Yeni bir yüzü kaydetmek için en fazla bu kadar örnek toplar.'],
+    ['cooldown_s', 'Aynı kişiyi tekrar sayma arası', 'number', 2.0, 15.0, 0.5, 's', 'Bir karşılaşma bitince aynı kişi bu süre içinde yeni karşılaşma başlatmaz.'],
   ]],
-  ['Yol Verdi mi? (+1 yol verdi / 0 yol vermedi)', [
-    ['wait_detect_s', 'Bekleme tespiti (s)', 'number', 0.6, 6.0, 0.1],
-    ['observe_max_s', 'Maks. gözlem süresi (s)', 'number', 2.0, 12.0, 0.5],
-    ['approach_m', 'Yaklaşma eşiği (m)', 'number', 0.10, 0.50, 0.05],
-    ['still_m', 'Sabit toleransı (m)', 'number', 0.03, 0.30, 0.01],
+  ['Yol verdi mi? (+1 / 0)', 'i-wave', 'Robot durunca kişi gözlenir: yerinde bekler ya da kenara çekilirse +1 (yol verdi), robottan önce geçer ya da yaklaşırsa 0 (yol vermedi).', [
+    ['wait_detect_s', 'Bekleme sayılacak süre', 'number', 0.6, 6.0, 0.1, 's', 'Kişi bu kadar yerinde durursa yol verdi (+1) sayılır.'],
+    ['observe_max_s', 'En uzun gözlem', 'number', 2.0, 12.0, 0.5, 's', 'Kişi bu süre boyunca robota yaklaşmazsa yol verdi (+1) sayılır.'],
+    ['approach_m', 'Yaklaşma eşiği', 'number', 0.10, 0.50, 0.05, 'm', 'Kişi robota bu kadar yaklaşırsa yol vermedi (0) sayılır.'],
+    ['still_m', 'Yerinde durma toleransı', 'number', 0.03, 0.30, 0.01, 'm', "Bu kadarlık kıpırdama hâlâ 'yerinde duruyor' sayılır."],
   ]],
-  ['5 Karşılaşma Analizi', [
-    ['min_encounters', 'Etiket için min karşılaşma', 'int', 1, 10, 1],
-    ['window', 'Değerlendirilen son tur', 'int', 1, 10, 1],
-    ['good_min', 'İyi insan: yol verme oranı en az (0.60 = %60)', 'number', 0.10, 1.00, 0.05],
-    ['update_score_after_label', 'Etiket sonrası puanı güncelle', 'bool'],
+  ['İyi / Kötü insan kararı', 'i-users', 'Her kişinin son karşılaşmalarına bakılarak İyi ya da Kötü etiketi verilir; o zamana kadar Yeni kalır.', [
+    ['min_encounters', 'Etiket için gereken karşılaşma', 'int', 1, 10, 1, 'adet', 'Kişi bu kadar karşılaşmadan önce Yeni kalır.'],
+    ['window', 'Bakılan son karşılaşma', 'int', 1, 10, 1, 'adet', 'Ortalama bu kadar son karşılaşmadan alınır.'],
+    ['good_min', 'İyi insan için ortalama puan', 'number', 0.10, 1.00, 0.05, '', "Ortalaması bu ve üstü olan İyi, altı Kötü sayılır. 0.50: 3 karşılaşmanın 2'si ya da 4'ün 2'si."],
+    ['update_score_after_label', 'Etiketten sonra da puanla', 'bool', null, null, null, '', 'Açıksa kişi etiket aldıktan sonra da puanlanır; ortalama değişirse etiketi de değişir.'],
   ]],
-  ['İyi / Kötü Tepki & LED Selektör', [
-    ['good_yield_wait_s', 'İyi insana bekleme (s)', 'number', 1.0, 15.0, 0.5],
-    ['good_pass_if_waits', 'Çok beklerse robot geçsin', 'bool'],
-    ['bad_stop_s', 'Kötü insan duruş süresi (s)', 'number', 0.0, 2.5, 0.1],
-    ['led_enabled', 'Fiziksel LED selektör aktif', 'bool'],
-    ['red_flash_hz', 'Kırmızı selektör hızı (Hz)', 'number', 1.0, 10.0, 0.5],
-    ['blue_flash_hz', 'Mavi selektör hızı (Hz)', 'number', 1.0, 10.0, 0.5],
+  ['Tepki ve LED selektör', 'i-bulb', 'İyi insana mavi selektörle yol verilir, Kötü insanın yanından kırmızı selektörle geçilir; sonra robot ekranındaki animasyon bir süre daha sürer.', [
+    ['good_yield_wait_s', 'İyi insana bekleme', 'number', 1.0, 15.0, 0.5, 's', 'Robot İyi insana yol verirken bu kadar bekler.'],
+    ['good_pass_if_waits', 'İyi insan geçmezse robot geçsin', 'bool', null, null, null, '', 'Açıksa bekleme dolduğunda kişi hâlâ geçmediyse robot yavaşça geçer.'],
+    ['bad_stop_s', 'Kötü insanda kısa duruş', 'number', 0.0, 2.5, 0.1, 's', 'Kötü insanın yanından geçmeden önce bu kadar durur (0: hiç durmaz).'],
+    ['led_enabled', 'Robottaki LED selektör', 'bool', null, null, null, '', "Kapalıysa robotun LED'leri yanmaz; yalnızca sayfadaki önizleme yanar."],
+    ['red_flash_hz', 'Kırmızı yanıp sönme hızı', 'number', 1.0, 10.0, 0.5, 'Hz', 'Kırmızı selektörün saniyede yanıp sönme sayısı.'],
+    ['blue_flash_hz', 'Mavi yanıp sönme hızı', 'number', 1.0, 10.0, 0.5, 'Hz', 'Mavi selektörün saniyede yanıp sönme sayısı.'],
+    ['display_hold_s', 'Ekran animasyonu ek süresi', 'number', 0, 10, 0.5, 's', 'Kişi İyi ya da Kötü belirlendikten sonra robot ekranındaki animasyon, karşılaşma bitince bu kadar daha sürer.'],
   ]],
 ];
 
@@ -2758,9 +3064,6 @@ const mTestMsg = document.getElementById('mTestMsg');
 const mCfgMsg = document.getElementById('mCfgMsg');
 const mCfgForm = document.getElementById('mCfgForm');
 const mSimCode = document.getElementById('mSimCode');
-const mEnrollCode = document.getElementById('mEnrollCode');
-const btnMStraight = document.getElementById('btn-m-straight');
-const btnMCorridor = document.getElementById('btn-m-corridor');
 const btnMPause = document.getElementById('btn-m-pause');
 const btnMHri = document.getElementById('btn-m-hri');
 const btnMAuto = document.getElementById('btn-m-auto');
@@ -2774,43 +3077,72 @@ const LED_LABELS = {
   blue_solid: 'SABİT MAVİ',
 };
 
+// A value with as many decimals as its step: 0.30, 2.0, 5.
+function cfgFmt(inp, v) {
+  const st = String(inp.step || '1');
+  const dec = st.includes('.') ? st.split('.')[1].length : 0;
+  return Number(v).toFixed(dec);
+}
+function cfgChanged(box) {
+  box.classList.add('changed');
+  missionCfgDirty = true;
+  document.getElementById('mCfgState').textContent = 'Kaydedilmedi';
+}
 function buildMissionConfigForm() {
   const frag = document.createDocumentFragment();
-  for (const [title, fields] of CFG_GROUPS) {
-    const grp = document.createElement('div');
-    grp.className = 'mission-group';
-    const h = document.createElement('div');
-    h.className = 'mission-group-title';
-    h.textContent = title;
+  for (const [title, icon, intro, fields] of CFG_GROUPS) {
+    const card = document.createElement('div');
+    card.className = 'controls-card';
+    const head = document.createElement('div');
+    head.className = 'card-head';
+    const h = document.createElement('h2');
+    h.className = 'card-title';
+    h.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#' + icon + '"/></svg>';
+    h.append(title);
+    head.appendChild(h);
+    const p = document.createElement('div');
+    p.className = 'hints';
+    p.textContent = intro;
     const grid = document.createElement('div');
     grid.className = 'cfg-grid';
-    for (const [key, label, kind, lo, hi, step] of fields) {
+    for (const [key, label, kind, lo, hi, step, unit, help] of fields) {
       const box = document.createElement('div');
-      box.className = 'cfg-field' + (kind === 'bool' ? ' cfg-check' : '');
+      box.className = 'cfg-field';
       const lbl = document.createElement('label');
+      lbl.className = 'cfg-name';
       lbl.htmlFor = 'cfg-' + key;
       lbl.textContent = label;
       const inp = document.createElement('input');
       inp.id = 'cfg-' + key;
       inp.dataset.cfg = key;
       inp.dataset.kind = kind;
+      const hint = document.createElement('div');
+      hint.className = 'cfg-help';
+      hint.id = 'cfg-help-' + key;
+      hint.textContent = help;
+      inp.setAttribute('aria-describedby', hint.id);
       if (kind === 'bool') {
         inp.type = 'checkbox';
+        const top = document.createElement('div');
+        top.className = 'cfg-check';
+        top.append(lbl, inp);
+        box.append(top, hint);
       } else {
         inp.type = 'number';
         inp.min = String(lo);
         inp.max = String(hi);
         inp.step = String(step);
+        inp.inputMode = 'decimal';
+        const range = document.createElement('span');
+        range.textContent = lo + '–' + hi + (unit ? ' ' + unit : '');
+        lbl.appendChild(range);
+        box.append(lbl, inp, hint);
       }
-      inp.addEventListener('input', () => {
-        missionCfgDirty = true;
-        document.getElementById('mCfgState').textContent = 'Kaydedilmedi';
-      });
-      box.append(lbl, inp);
+      inp.addEventListener('input', () => cfgChanged(box));
       grid.appendChild(box);
     }
-    grp.append(h, grid);
-    frag.appendChild(grp);
+    card.append(head, p, grid);
+    frag.appendChild(card);
   }
   mCfgForm.replaceChildren(frag);
 }
@@ -2823,12 +3155,22 @@ function fillMissionConfigForm(cfg) {
     const k = inp.dataset.cfg;
     if (!(k in cfg)) continue;
     if (inp.dataset.kind === 'bool') inp.checked = !!cfg[k];
-    else inp.value = String(cfg[k]);
+    else inp.value = cfgFmt(inp, cfg[k]);
   }
+  const engIn = document.getElementById('cfg-engage_m');  // shows the distance the robot uses, never less
+  if (engIn) {
+    engIn.min = String(engageFloor());
+    engIn.value = cfgFmt(engIn, engageUsed());
+    const rng = engIn.closest('.cfg-field').querySelector('.cfg-name span');
+    if (rng) rng.textContent = engageFloor() + '–' + engIn.max + ' m';
+  }
+  for (const box of mCfgForm.querySelectorAll('.cfg-field.changed')) box.classList.remove('changed');
   btnMAuto.classList.toggle('active', !!cfg.auto_enroll);
   btnMAuto.setAttribute('aria-pressed', cfg.auto_enroll ? 'true' : 'false');
+  if (typeof fillPlanFromConfig === 'function') fillPlanFromConfig(cfg);
   missionCfgDirty = false;
   document.getElementById('mCfgState').textContent = 'Kayıtlı';
+  document.getElementById('btn-m-cfg-save').disabled = false;  // never save an empty form
 }
 
 function readMissionConfigForm() {
@@ -2856,7 +3198,7 @@ function renderMissionLed(led) {
 function missionPersonTag(p) {
   if (p.label === 'good') return ['İyi İnsan', 'tag-good'];
   if (p.label === 'bad') return ['Kötü İnsan', 'tag-bad'];
-  return ['YENİ · veri az (' + (p.window_count || p.scores.length) + '/' + (p.min_encounters || 5) + ')', 'tag-new'];
+  return ['YENİ · veri az (' + (p.window_count || p.scores.length) + '/' + (p.min_encounters || 3) + ')', 'tag-new'];
 }
 
 function renderMissionPeople(d) {
@@ -2891,7 +3233,7 @@ function renderMissionPeople(d) {
     score.className = 'hri-score ' + tagCls;
     score.textContent = p.score === null
       ? 'Puan yok'
-      : (p.yielded !== undefined ? p.yielded : Math.round(p.total)) + '/' + p.window_count + ' yol verdi';
+      : (p.yielded !== undefined ? p.yielded : Math.round(p.total)) + '/' + p.window_count + ' yol verdi · ort ' + Number(p.score).toFixed(2);
     const slots = document.createElement('span');
     slots.className = 'hri-slots';
     const win = p.window || 5;
@@ -2963,15 +3305,16 @@ function renderMissionFromStatus(s) {
   const h = s.hri || {};
   const active = !!(s.route && RUN_STATES.includes(s.route.state));
   const st = s.route ? s.route.state : 'idle';
-  btnMStraight.disabled = active;
-  btnMCorridor.disabled = active;
+  planActive = active;
+  updatePlanStart();
   btnMPause.disabled = !active;
-  btnMPause.textContent = st === 'paused' ? 'Devam' : 'Duraklat';
+  btnMPause.textContent = st === 'paused' ? 'Otonoma Al' : 'Elle Devral';
   btnMHri.disabled = !h || h.enabled === undefined;
   btnMHri.classList.toggle('active', !!h.enabled);
   btnMHri.setAttribute('aria-pressed', h.enabled ? 'true' : 'false');
+  if (planHri !== !!h.enabled) { planHri = !!h.enabled; drawPlan(); }
 
-  mPhase.textContent = !h.enabled ? 'HRI KAPALI'
+  mPhase.textContent = !h.enabled ? 'İNSAN TESPİTİ KAPALI'
     : (h.phase_label || (s.route && s.route.state === 'running' ? 'DÜZ YÜRÜYOR' : 'HAZIR'));
   const en = s.enroll || {};
   let personTxt = h.person || '--';
@@ -2984,8 +3327,8 @@ function renderMissionFromStatus(s) {
   if (h.person && missionData && missionData.hri && missionData.hri.people) {
     const found = missionData.hri.people.find((p) => p.code === h.person);
     if (found) {
-      scoreTxt = (found.window_count || found.scores.length) + '/' + (found.min_encounters || 5)
-        + (found.score !== null ? ' · ' + Number(found.score).toFixed(2) : '');
+      scoreTxt = (found.window_count || found.scores.length) + '/' + (found.min_encounters || 3)
+        + (found.score !== null ? ' · ort ' + Number(found.score).toFixed(2) : '');
     }
   }
   document.getElementById('mScore').textContent = scoreTxt;
@@ -2993,10 +3336,11 @@ function renderMissionFromStatus(s) {
   if (s.led) renderMissionLed(s.led);
   if (s.route && s.route.state === 'error' && s.route.message) { mMsg.textContent = s.route.message; mMsg.classList.add('err'); }
   if (h.encounter && h.encounter.demo) mPhase.textContent = 'TEST · ' + (h.encounter.person || 'AKIŞ');
-  for (const f of [() => renderMissionFlow(s, h), () => handleMissionEvents(h), () => renderOperator(s), () => renderProbe(s.probe)]) {
+  for (const f of [() => renderMissionFlow(s, h), () => handleMissionEvents(h), () => renderOperator(s), () => renderAuto(s),
+                   () => handleVoice(h), () => renderProbe(s.probe)]) {
     try { f(); } catch (err) { console.error('mission render', err); }
   }
-  if (currentTab === 'mission' && (!missionLoaded || (h.n !== undefined && h.n !== missionSeenN))) loadMission();
+  if (MISSION_TABS.includes(currentTab) && (!missionLoaded || (h.n !== undefined && h.n !== missionSeenN))) loadMission();
 }
 
 function renderMissionDisconnected() {
@@ -3005,6 +3349,12 @@ function renderMissionDisconnected() {
   mNow.dataset.level = 'bad';
   mNowTitle.textContent = 'Robota bağlantı yok';
   mNowText.textContent = 'Sayfa robottan cevap alamıyor. Kabloyu / Wi-Fi bağlantısını kontrol edin; çalışan görev kendiliğinden durur.';
+  if (auOpen) {
+    auCmd.dataset.cmd = 'stop';
+    auWord.textContent = 'BAĞLANTI YOK';
+    auTitle.textContent = 'Robota bağlantı yok';
+    auText.textContent = 'Komutlar gitmiyor. Sayfa cevap vermeyince robot çalışan görevi kendiliğinden duraklatır.';
+  }
   if (opOpen) {
     opCmd.dataset.cmd = 'stop';
     opCmdWord.textContent = 'DUR';
@@ -3048,6 +3398,9 @@ try { missionToastsOn = localStorage.getItem('missionToasts') !== 'off'; } catch
 function cfgNum(key, dflt) {
   return missionCfg && missionCfg[key] !== undefined ? Number(missionCfg[key]) : dflt;
 }
+// the robot notices a face at least 0.5 m beyond the identify distance (encounter.ENGAGE_OVER_ID_M)
+function engageFloor() { return Math.max(1.5, cfgNum('identify_m', 1.0) + 0.5); }
+function engageUsed() { return Math.max(cfgNum('engage_m', 2.0), engageFloor()); }
 function scoreTone(v) {  // one encounter: +1 yielded = good, 0 did not yield = bad
   if (v === null || v === undefined) return '';
   return v > 0 ? 'good' : 'bad';
@@ -3096,7 +3449,7 @@ function missionStepModel(e, s) {
     const time = st[key] !== undefined && state === 'done' ? '+' + Number(st[key]).toFixed(1) + ' s' : '';
     if (key === 'detected') {
       detail = e ? (e.person ? e.person + ' · ' : '') + 'ilk görüldüğünde ~' + Number(e.d0).toFixed(1) + ' m önde'
-        : 'Kamera yolun üzerinde ' + cfgNum('engage_m', 2.0).toFixed(1) + ' m içinde bir yüz görünce başlar.';
+        : 'Kamera yolun üzerinde ' + engageUsed().toFixed(1) + ' m içinde bir yüz görünce başlar.';
     } else if (key === 'stopped') {
       detail = e ? 'Tekerlekler durduruldu; robot karar vermeden önce her zaman durur.' : 'Robot önce durur, sonra karar verir.';
     } else if (key === 'identified') {
@@ -3113,8 +3466,8 @@ function missionStepModel(e, s) {
         extra.textContent = v[0];
         detail = histText(e.hist);
       } else {
-        detail = 'Son 5 karşılaşmada yol verme oranı %' + Math.round(cfgNum('good_min', 0.6) * 100)
-          + ' ve üstü İyi, altı Kötü. 5 karşılaşma dolmadıysa YENİ · veri az: robot gözleyip puanlar.';
+        detail = 'Son karşılaşmaların ortalaması ' + cfgNum('good_min', 0.5).toFixed(2) + ' ve üstüyse İyi, altıysa Kötü. '
+          + cfgNum('min_encounters', 3) + ' karşılaşma dolmadıysa YENİ · veri az: robot gözleyip puanlar.';
       }
     } else if (key === 'decided') {
       const dec = e && e.decision;
@@ -3168,7 +3521,8 @@ function renderMissionFlow(s, h) {
       if (m.state === 'active') li.setAttribute('aria-current', 'step');
       const ico = document.createElement('span');
       ico.className = 'm-step-ico';
-      ico.textContent = m.state === 'done' ? (m.tone === 'bad' ? '!' : '✓') : String(i + 1);
+      if (m.state === 'done') ico.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#' + (m.tone === 'bad' ? 'i-bang' : 'i-check') + '"/></svg>';
+      else ico.textContent = String(i + 1);
       const t = document.createElement('span');
       t.className = 'm-step-title';
       t.textContent = (i + 1) + '. ' + m.title;
@@ -3201,8 +3555,8 @@ function renderMissionFlow(s, h) {
   const st = s.route ? s.route.state : 'idle';
   let level = 'idle', title, text;
   if (!h.enabled && !(live && live.demo)) {
-    title = 'Görev HRI kapalı';
-    text = 'HRI kapalıyken robot insanlar için durmaz. "Görev HRI Aktif" düğmesiyle açın.';
+    title = 'İnsan tespiti kapalı';
+    text = 'İnsan tespiti kapalıyken robot insanlar için durmaz. Otonom Sürüş kartındaki "İnsan Tespiti" düğmesiyle açın.';
   } else if (live && lastEv) {
     level = lastEv.level; title = lastEv.title; text = lastEv.text;
   } else if (st === 'running' || st === 'waiting') {
@@ -3212,10 +3566,10 @@ function renderMissionFlow(s, h) {
   } else if (st === 'paused') {
     level = 'warn';
     title = 'Görev duraklatıldı';
-    text = (s.route && s.route.message) || 'Devam ile sürdürebilirsiniz.';
+    text = (s.route && s.route.message) || 'Otonoma Al ile kaldığı yerden devam eder.';
   } else {
     title = 'Robot hazır';
-    text = 'Düz Yürü Başlat ile görevi başlatın ya da "Adım Adım Test Paneli"ndeki "Canlı Akış ve Bildirim Testi" ile adımları robot hareket etmeden deneyin.';
+    text = 'Planı ayarlayıp Otonom Sürüşü Başlat\'a basın. Adımları robotu hareket ettirmeden denemek için: Test sekmesi, 1. adım.';
   }
   mNow.dataset.level = level;
   mNowTitle.textContent = title;
@@ -3293,41 +3647,23 @@ for (const b of document.querySelectorAll('#mWalkRow [data-walk]')) {
     const res = await missionPost('/mission/walkthrough', { kind: b.dataset.walk }, mTestMsg, 'Test başlatılamadı');
     if (res) {
       mTestMsg.textContent = 'Canlı akış testi başladı (~8 s): adımları "Canlı Görev Akışı" kartında, bildirimleri köşede izleyin. Tekerlekler hareket etmez, puan kaydedilmez.';
-      document.getElementById('missionControlCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      showTab('mission');
+      document.getElementById('missionFlowCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   });
 }
 renderMissionFlow({}, { enabled: true });
 renderMissionFeed();
 
-// ---- Mission mode: autonomous walk or operator-driven ----
-const btnModeAuto = document.getElementById('btn-m-mode-auto');
-const btnModeOp = document.getElementById('btn-m-mode-op');
+// ---- Operator mode card: the forward lock ----
 const btnOpLock = document.getElementById('btn-m-op-lock');
-let missionMode = 'auto', opLock = true;
-try {
-  missionMode = localStorage.getItem('missionMode') === 'operator' ? 'operator' : 'auto';
-  opLock = localStorage.getItem('opLock') !== 'off';
-} catch (_) {}
-function setMissionMode(m) {
-  missionMode = m;
-  try { localStorage.setItem('missionMode', m); } catch (_) {}
-  const op = m === 'operator';
-  btnModeAuto.classList.toggle('active', !op);
-  btnModeAuto.setAttribute('aria-pressed', op ? 'false' : 'true');
-  btnModeOp.classList.toggle('active', op);
-  btnModeOp.setAttribute('aria-pressed', op ? 'true' : 'false');
-  document.getElementById('mAutoRow').hidden = op;
-  document.getElementById('mOpRow').hidden = !op;
-  document.getElementById('mOpHint').hidden = !op;
-}
+let opLock = true;
+try { opLock = localStorage.getItem('opLock') !== 'off'; } catch (_) {}
 function renderOpLock() {
   btnOpLock.classList.toggle('active', opLock);
   btnOpLock.setAttribute('aria-pressed', opLock ? 'true' : 'false');
   document.getElementById('opLock').textContent = 'Kilit: ' + (opLock ? 'açık' : 'kapalı');
 }
-btnModeAuto.addEventListener('click', () => setMissionMode('auto'));
-btnModeOp.addEventListener('click', () => setMissionMode('operator'));
 btnOpLock.addEventListener('click', async () => {
   const want = !opLock;
   if (opOpen && !(await missionPost('/mission/operator_lock', { lock_forward: want }, mMsg, 'Kilit değiştirilemedi'))) return;
@@ -3335,8 +3671,6 @@ btnOpLock.addEventListener('click', async () => {
   try { localStorage.setItem('opLock', opLock ? 'on' : 'off'); } catch (_) {}
   renderOpLock();
 });
-document.getElementById('btn-m-op-stop').addEventListener('click', stopNow);
-setMissionMode(missionMode);
 renderOpLock();
 
 // ---- Operator overlay: camera full screen, the command on top, drive + selector controls below ----
@@ -3352,12 +3686,16 @@ const OP_STEP_SHORT = ['Tespit', 'Dur', 'Kimlik', 'Analiz', 'Karar', 'Devam', 'K
 let opOpen = false, opSeenActive = false, opBlockedUntil = 0;
 
 async function openOperator() {
+  if (auOpen) return;
+  voiceUnlock();
   const res = await missionPost('/mission/operator', { on: true, lock_forward: opLock }, mMsg, 'Operatör modu başlatılamadı');
   if (!res) return;
   opOpen = true;
+  overlayOn = true;
   opSeenActive = false;
   opOverlay.hidden = false;
   document.body.classList.add('op-open');
+  document.querySelector('.app').inert = true;  // aria-modal: Tab stays inside the overlay
   mToasts.replaceChildren();
   opOverlay.appendChild(mToasts);  // fullscreen shows only the overlay: the notifications go inside it
   opCam.appendChild(camBox);
@@ -3371,12 +3709,14 @@ async function openOperator() {
 async function closeOperator(reason) {
   if (!opOpen) return;
   opOpen = false;
+  overlayOn = false;
   stopNow();
   opOverlay.hidden = true;
   document.body.classList.remove('op-open');
+  document.querySelector('.app').inert = false;
   opOverlay.after(mToasts);
   document.getElementById('btn-m-op-start').focus();
-  if (CAMERA_TABS.includes(currentTab)) document.getElementById('tab-' + currentTab).prepend(camBox);
+  if (CAMERA_TABS.includes(currentTab)) camSlot(currentTab).prepend(camBox);
   if (document.fullscreenElement && document.exitFullscreen) { try { await document.exitFullscreen(); } catch (_) {} }
   if (await missionPost('/mission/operator', { on: false }, mMsg, 'Operatör modu kapatılamadı')) {
     mMsg.textContent = reason || 'Operatör modu kapatıldı.';
@@ -3628,7 +3968,7 @@ function renderProbe(p) {
     if (r.expected === 'stop_go' && r.mission === 'yield') {
       const note = document.createElement('div');
       note.className = 'hints';
-      note.textContent = 'Not: Kişi "Bekleme tespiti" süresi (' + cfgNum('wait_detect_s', 3.0).toFixed(1)
+      note.textContent = 'Not: Kişi "Bekleme sayılacak süre" ayarı (' + cfgNum('wait_detect_s', 3.0).toFixed(1)
         + ' s) boyunca durursa görev önce "yol verdi" der ve robot kalkar; kişi o sırada yürümeye başlarsa robot yeniden durur ve sonucu "yol vermedi (0)" yapar. Bu denemede yürüme kayıt bitene kadar görülmedi: kaydı uzatın ya da daha erken yürüyün.';
       rows.push(note);
     }
@@ -3672,35 +4012,276 @@ async function missionPost(path, body, msgEl, failText) {
   }
 }
 
-async function startMissionWalk(mode, overrides) {
+async function startMissionWalk(mode, overrides, msgEl) {
+  msgEl = msgEl || mMsg;
   driveQuiet();
   const payload = Object.assign({ mode }, overrides || {});
-  const res = await missionPost('/mission/start', payload, mMsg, 'Görev başlatılamadı');
+  const res = await missionPost('/mission/start', payload, msgEl, 'Görev başlatılamadı');
   if (res) {
     trail.length = 0;
     pose = null;
     lastDistance = null;
     runStatus = res.route;
-    mMsg.textContent = mode === 'corridor' ? 'Koridor görevi başladı. STOP ile durdurabilirsiniz.' : 'Düz yürüme görevi başladı.';
+    msgEl.textContent = (mode === 'corridor' ? 'İleri-geri görevi başladı.' : 'Düz git görevi başladı.') + ' STOP her an durdurur, yön tuşu elle devralır.';
   }
+  return res;
 }
 
-btnMStraight.addEventListener('click', () => startMissionWalk('straight'));
-btnMCorridor.addEventListener('click', () => startMissionWalk('corridor'));
-btnMPause.addEventListener('click', async () => {
-  const resume = runStatus && runStatus.state === 'paused';
-  const res = await missionPost(resume ? '/route/resume' : '/route/pause', {}, mMsg, 'İşlem başarısız');
-  if (res) renderRun(res.route);
+// Mission plan. The robot's stop, speed and noticing distance are mission settings (saved on
+// start); the person's place is only for planning and stays in this browser.
+const mPlanDist = document.getElementById('mPlanDist');
+const mPlanSpeed = document.getElementById('mPlanSpeed');
+const mPlanEngage = document.getElementById('mPlanEngage');
+const mPlanPerson = document.getElementById('mPlanPerson');
+const mPlanSaved = document.getElementById('mPlanSaved');
+const mPlanSvg = document.getElementById('mPlanSvg');
+const btnMPlanStart = document.getElementById('btn-m-plan-start');
+const btnMPlanFix = document.getElementById('btn-m-plan-fix');
+var planKind = 'corridor', planDirty = false, planActive = false, planStarting = false, planHri = false, planFixTo = null;
+try {
+  const k = localStorage.getItem('planKind');
+  if (['corridor', 'saved'].includes(k)) planKind = k;   // an old 'straight' becomes İleri-Geri
+  const pp = parseFloat(localStorage.getItem('planPerson'));
+  if (pp >= 0.5 && pp <= 6) mPlanPerson.value = String(pp);
+} catch (_) {}
+
+function planNum(el) { return Number(el.value); }
+function planSavedRoute() { return planRoutes.find((r) => r.name === mPlanSaved.value) || null; }
+function pathLength(pts) {
+  let d = Math.hypot(pts[0][0], pts[0][1]);  // the robot starts at the origin
+  for (let i = 1; i < pts.length; i++) d += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  return d;
+}
+function fillPlanFromConfig(cfg) {
+  mPlanEngage.min = String(engageFloor());  // the slider never shows less than the robot uses
+  if (planDirty || !cfg) { drawPlan(); return; }
+  if (cfg.walk_distance_m !== undefined) mPlanDist.value = String(cfg.walk_distance_m);
+  if (cfg.walk_speed !== undefined) mPlanSpeed.value = String(cfg.walk_speed);
+  if (cfg.engage_m !== undefined) mPlanEngage.value = String(cfg.engage_m);
+  drawPlan();
+}
+function renderPlanSaved() {
+  let prev = mPlanSaved.value;
+  if (!prev) { try { prev = localStorage.getItem('planSaved'); } catch (_) {} }
+  if (!planRoutes.length) {
+    const o = document.createElement('option');
+    o.value = '';
+    o.textContent = planRoutesErr ? 'Rotalar okunamadı' : 'Kayıtlı rota yok';
+    mPlanSaved.replaceChildren(o);
+    mPlanSaved.disabled = true;
+  } else {
+    mPlanSaved.replaceChildren(...planRoutes.map((r) => {
+      const o = document.createElement('option');
+      o.value = r.name;
+      o.textContent = r.name + ' · ' + r.points.length + ' nokta · ' + pathLength(r.points).toFixed(2) + ' m';
+      return o;
+    }));
+    mPlanSaved.disabled = false;
+    if (planRoutes.some((r) => r.name === prev)) mPlanSaved.value = prev;
+  }
+  drawPlan();
+}
+function setPlanKind(k) {
+  planKind = k;
+  try { localStorage.setItem('planKind', k); } catch (_) {}
+  for (const b of document.querySelectorAll('#mPlanRoute [data-plan]')) {
+    const on = b.dataset.plan === k;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  document.getElementById('mPlanSavedRow').hidden = k !== 'saved';
+  document.getElementById('mPlanDistRow').hidden = k === 'saved';
+  document.getElementById('mPlanPersonRow').hidden = k === 'saved';
+  document.getElementById('mPlanPersonHint').hidden = k === 'saved';
+  document.getElementById('mPlanStopTitle').textContent = k === 'saved' ? "2 · Hız (robot rotayı STOP'a kadar tekrar izler)" : '2 · Robot nerede dönsün';
+  drawPlan();
+}
+function updatePlanStart() {
+  const noRoute = planKind === 'saved' && !planSavedRoute();
+  btnMPlanStart.disabled = planActive || planStarting || noRoute;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svgEl(tag, attrs, text) {
+  const e = document.createElementNS(SVG_NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+// The plan, to scale: start, the noticing zone in front of the person, the person, the stop.
+// The note under it says the same in words, and says when the plan cannot work.
+function drawPlan() {
+  if (!mPlanSvg) return;
+  const W = planNum(mPlanDist), E = planNum(mPlanEngage), P = planNum(mPlanPerson), sp = planNum(mPlanSpeed);
+  document.getElementById('mPlanDistLabel').textContent = W.toFixed(1) + ' m';
+  document.getElementById('mPlanSpeedLabel').textContent = sp.toFixed(2);
+  document.getElementById('mPlanEngageLabel').textContent = E.toFixed(1) + ' m';
+  document.getElementById('mPlanPersonLabel').textContent = P.toFixed(1) + ' m';
+  updatePlanStart();
+
+  const w = Math.max(280, mPlanSvg.clientWidth || 560), hgt = 132, pad = 28, axisY = 78;
+  mPlanSvg.setAttribute('viewBox', '0 0 ' + w + ' ' + hgt);
+  const kids = [];
+  const saved = planKind === 'saved' ? planSavedRoute() : null;
+  let level = 'info', title = 'Plan', text = '';
+  planFixTo = null;
+
+  if (planKind === 'saved') {
+    if (!saved) {
+      kids.push(svgEl('text', { x: w / 2, y: hgt / 2, 'text-anchor': 'middle', class: 'pm-msg' },
+        planRoutesErr || 'Rota sekmesinde bir rota çizip kaydedin.'));
+      level = 'warn';
+      title = 'Rota seçilmedi';
+      text = planRoutesErr || 'Kayıtlı rota yok. Rota sekmesinde bir rota çizip adıyla kaydedin, sonra buradan seçin.';
+    } else {
+      const pts = [[0, 0]].concat(saved.points);
+      const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
+      const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+      const sc = Math.min((w - 2 * pad) / Math.max(0.5, maxY - minY), (hgt - 36) / Math.max(0.5, maxX - minX));
+      // the robot's forward (+y) runs to the right and its left (+x) up, a map seen from above
+      const X = (q) => w / 2 + (q[1] - (minY + maxY) / 2) * sc, Y = (q) => hgt / 2 + ((maxX + minX) / 2 - q[0]) * sc;
+      kids.push(svgEl('polyline', { class: 'pm-route', points: pts.map((q) => X(q).toFixed(1) + ',' + Y(q).toFixed(1)).join(' ') }));
+      const end = pts[pts.length - 1];
+      kids.push(svgEl('circle', { class: 'pm-end', cx: X(end), cy: Y(end), r: 9 }));  // a ring: a closed route ends on its start
+      kids.push(svgEl('rect', { class: 'pm-robot', x: X(pts[0]) - 5, y: Y(pts[0]) - 5, width: 10, height: 10, rx: 2 }));
+      const L = pathLength(saved.points);
+      title = 'Kayıtlı rota';
+      text = saved.name + ': ' + saved.points.length + ' nokta, yol ' + L.toFixed(2) + " m. Robot rotayı STOP'a basılana kadar tekrar tekrar izler (son noktadan ilk noktaya döner).";
+      text += planHri ? ' Yolunda ' + E.toFixed(1) + ' m içinde bir yüz görünce ' + meetText() + ', karşılaşmayı tamamlar, sonra rotaya devam eder.'
+        : ' İnsan tespiti kapalı: kimseyi beklemeden sürer.';
+    }
+  } else {
+    const span = Math.max(W, P, 1) + 0.4;
+    const X = (m) => pad + m * (w - 2 * pad) / span;
+    kids.push(svgEl('line', { class: 'pm-axis', x1: X(0), y1: axisY, x2: X(span), y2: axisY }));
+    if (planHri) {
+      const z0 = Math.max(0, P - E);
+      kids.push(svgEl('rect', { class: 'pm-zone', x: X(z0), y: 60, width: Math.max(1, X(P) - X(z0)), height: 36, rx: 4 }));
+      kids.push(svgEl('text', { class: 'pm-zone-label', x: (X(z0) + X(P)) / 2, y: 92, 'text-anchor': 'middle' }, 'fark etme ' + E.toFixed(1) + ' m'));
+    }
+    const stepM = span > 4 ? 1 : 0.5;
+    for (let m = 0; m <= span + 1e-6; m += stepM) {
+      kids.push(svgEl('line', { class: 'pm-axis', x1: X(m), y1: axisY - 3, x2: X(m), y2: axisY + 3, 'stroke-width': 1 }));
+      kids.push(svgEl('text', { class: 'pm-tick', x: X(m), y: 108, 'text-anchor': 'middle' }, String(Math.round(m * 10) / 10)));
+    }
+    if (planKind === 'corridor') {
+      kids.push(svgEl('path', { class: 'pm-back', d: 'M' + X(W) + ' ' + (axisY - 10) + ' Q' + (X(W) + X(0)) / 2 + ' ' + (axisY - 34) + ' ' + X(0) + ' ' + (axisY - 10) }));
+    }
+    kids.push(svgEl('rect', { class: 'pm-robot', x: X(0) - 7, y: axisY - 7, width: 14, height: 14, rx: 3 }));
+    kids.push(svgEl('line', { class: 'pm-stop', x1: X(W), y1: axisY, x2: X(W), y2: 30 }));
+    kids.push(svgEl('path', { class: 'pm-stop', d: 'M' + X(W) + ' 30 l12 5 l-12 5 z' }));
+    const stopTxt = 'dönüş ' + W.toFixed(1) + ' m';
+    kids.push(svgEl('text', { class: 'pm-stop-label', x: X(W), y: 22, 'text-anchor': X(W) > w - 70 ? 'end' : 'middle' }, stopTxt));
+    if (planHri) {
+      kids.push(svgEl('circle', { class: 'pm-person', cx: X(P), cy: 48, r: 5 }));
+      kids.push(svgEl('line', { class: 'pm-person', x1: X(P), y1: 55, x2: X(P), y2: axisY }));
+      kids.push(svgEl('text', { class: 'pm-person-label', x: X(P), y: 126, 'text-anchor': X(P) > w - 50 ? 'end' : (X(P) < 50 ? 'start' : 'middle') }, 'kişi ' + P.toFixed(1) + ' m'));
+    }
+
+    const go = 'Robot 0 ile ' + W.toFixed(1) + " m arasında STOP'a basılana kadar gidip gelir.";
+    if (!planHri) {
+      title = 'İnsan tespiti kapalı';
+      text = go + ' Kimseyi beklemez; yalnızca önünde ' + cfgNum('safety_m', 0.15).toFixed(2) + ' m içinde bir engel olursa durur.';
+    } else if (P - E > W) {
+      level = 'warn';
+      title = 'Robot kişiye varmadan dönüyor';
+      text = go + ' Kişiyi ancak ' + (P - E).toFixed(1) + " m'de fark edebilir, bu yüzden karşılaşma olmaz. Kişiyi yaklaştırın ya da dönüş noktasını kişinin yerine alın.";
+      planFixTo = Math.min(5, Math.max(0.3, Math.round(P * 10) / 10));
+    } else if (P - E <= 0) {
+      level = 'warn';
+      title = 'Kişi başlangıçta zaten fark etme alanında';
+      text = 'Robot kalkar kalkmaz durup karşılaşmaya geçer. Normal bir karşılaşma için kişiyi ' + (E + 0.3).toFixed(1) + ' m ya da daha uzağa koyun.';
+    } else if (W > P) {
+      level = 'warn';
+      title = 'Dönüş noktası kişinin ötesinde';
+      text = go + ' Yaklaşık ' + (P - E).toFixed(1) + ' m gidince kişiyi fark eder, ' + meetText() + '. Karşılaşmadan sonra robot kişinin olduğu yerden geçer: kişi yoldan çekilmeli.';
+    } else {
+      level = 'good';
+      title = 'Plan hazır';
+      text = go + ' Yaklaşık ' + (P - E).toFixed(1) + ' m gidince kişiyi fark eder, ' + meetText() + '; yol verip vermediğine bakar, sonra devam eder.';
+    }
+  }
+  mPlanSvg.replaceChildren(...kids);
+  mPlanSvg.setAttribute('aria-label', 'Görev planı. ' + text);
+  const note = document.getElementById('mPlanNote');
+  note.dataset.level = level;
+  document.getElementById('mPlanNoteTitle').textContent = title;
+  document.getElementById('mPlanNoteText').textContent = text;
+  btnMPlanFix.hidden = planFixTo === null;
+  if (planFixTo !== null) btnMPlanFix.textContent = 'Dönüş noktasını ' + planFixTo.toFixed(1) + ' m yap';
+}
+// what the robot does once it notices a face: a recognized person at once, anyone else once close enough
+function meetText() {
+  return 'tanıdığı kişide hemen durur, tanımadığına ' + Math.min(planNum(mPlanEngage), cfgNum('identify_m', 1.0)).toFixed(1)
+    + " m'ye kadar yavaşça yaklaşıp durur";
+}
+
+for (const b of document.querySelectorAll('#mPlanRoute [data-plan]')) {
+  b.addEventListener('click', () => setPlanKind(b.dataset.plan));
+}
+for (const el of [mPlanDist, mPlanSpeed, mPlanEngage]) {
+  el.addEventListener('input', () => { planDirty = true; drawPlan(); });
+}
+mPlanPerson.addEventListener('input', () => {
+  try { localStorage.setItem('planPerson', mPlanPerson.value); } catch (_) {}
+  drawPlan();
 });
-document.getElementById('btn-m-stop').addEventListener('click', async () => {
-  driveQuiet();
-  await missionPost('/mission/stop', {}, mMsg, 'Durdurulamadı');
-  mMsg.textContent = 'Durduruldu.';
+mPlanSaved.addEventListener('change', () => {
+  try { localStorage.setItem('planSaved', mPlanSaved.value); } catch (_) {}
+  drawPlan();
 });
+btnMPlanFix.addEventListener('click', () => {
+  if (planFixTo === null) return;
+  mPlanDist.value = String(planFixTo);
+  planDirty = true;
+  drawPlan();
+});
+window.addEventListener('resize', () => { if (currentTab === 'mission') drawPlan(); });
+
+async function startPlan(msgEl) {
+  msgEl = msgEl || mMsg;
+  const W = planNum(mPlanDist), sp = planNum(mPlanSpeed), E = planNum(mPlanEngage);
+  const saved = planKind === 'saved' ? planSavedRoute() : null;
+  if (planKind === 'saved' && !saved) { msgEl.textContent = 'Önce Görev sekmesinde kayıtlı bir rota seçin.'; msgEl.classList.add('err'); return; }
+  if (btnMPlanStart.disabled) return;
+  planStarting = true;
+  updatePlanStart();
+  try {
+    // the plan's numbers become the mission settings, so the Ayarlar tab and the next run agree
+    const cfg = await missionPost('/mission/config', { walk_distance_m: W, walk_speed: sp, engage_m: E }, msgEl, 'Plan kaydedilemedi');
+    if (!cfg) return;
+    planDirty = false;
+    for (const [k, v] of [['walk_distance_m', W], ['walk_speed', sp], ['engage_m', E]]) {
+      const inp = document.getElementById('cfg-' + k);
+      if (inp) inp.value = cfgFmt(inp, v);
+    }
+    if (saved) {
+      driveQuiet();
+      const res = await missionPost('/route/start', { points: saved.points, speed: sp, loop: true }, msgEl, 'Rota başlatılamadı');
+      if (res) {
+        trail.length = 0;
+        pose = null;
+        lastDistance = null;
+        runStatus = res.route;
+        msgEl.textContent = saved.name + " rotası başladı: STOP'a kadar tekrar izler. Yön tuşu elle devralır.";
+      }
+    } else {
+      await startMissionWalk('corridor', { length: W, speed: sp, loop: true }, msgEl);
+    }
+  } finally {
+    planStarting = false;
+    updatePlanStart();
+  }
+}
+btnMPlanStart.addEventListener('click', () => openAuto(true));
+document.getElementById('btn-m-au-open').addEventListener('click', () => openAuto(false));
+setPlanKind(planKind);
+btnMPause.addEventListener('click', () => (runStatus && runStatus.state === 'paused' ? autoGo(mMsg) : autoHand(mMsg)));
+document.getElementById('btn-m-stop').addEventListener('click', () => autoStop(mMsg));
 btnMHri.addEventListener('click', async () => {
-  const on = !(hriData && hriData.enabled);
-  const res = await missionPost('/hri/enable', { enabled: on }, mMsg, 'HRI değiştirilemedi');
-  if (res) { await loadMission(); mMsg.textContent = on ? 'Görev HRI açıldı.' : 'Görev HRI kapatıldı.'; }
+  const on = !planHri;
+  const res = await missionPost('/hri/enable', { enabled: on }, mMsg, 'İnsan tespiti değiştirilemedi');
+  if (res) { await loadMission(); mMsg.textContent = on ? 'İnsan tespiti açıldı.' : 'İnsan tespiti kapatıldı.'; }
 });
 btnMAuto.addEventListener('click', async () => {
   const on = !(missionCfg && missionCfg.auto_enroll);
@@ -3718,14 +4299,6 @@ if (btnMResetTrim) {
   });
 }
 
-document.getElementById('btn-m-enroll').addEventListener('click', async () => {
-  const code = mEnrollCode.value.trim();
-  if (!code) { mPeopleMsg.textContent = 'Önce bir katılımcı kodu yazın.'; mPeopleMsg.classList.add('err'); return; }
-  mPeopleMsg.textContent = code + ' kaydediliyor: kameraya bakın...';
-  mPeopleMsg.classList.remove('err');
-  const res = await missionPost('/faces/enroll', { code }, mPeopleMsg, 'Kayıt başarısız');
-  if (res) { mPeopleMsg.textContent = res.code + ' kaydedildi.'; await loadMission(); loadGallery(); }
-});
 async function missionSetScore(code, index, score) {
   const res = await missionPost('/hri/score', { code, index, score }, mPeopleMsg, 'Puan güncellenemedi');
   if (res) { await loadMission(); mPeopleMsg.textContent = code + ' puanı güncellendi.'; }
@@ -3747,6 +4320,15 @@ document.getElementById('btn-m-reset-all').addEventListener('click', async () =>
   if (res) { await loadMission(); mPeopleMsg.textContent = 'Tüm puanlar sıfırlandı.'; }
 });
 
+for (const b of document.querySelectorAll('#mVoiceTestRow [data-voice]')) {
+  b.addEventListener('click', async () => {
+    voiceUnlock();
+    const ok = await voicePlay(b.dataset.voice);
+    mTestMsg.textContent = ok ? 'Ses çalındı: "' + b.textContent + '". Duyulmadıysa telefonun medya ses düzeyine bakın.'
+      : "Ses çalınamadı: tarayıcı izin vermedi. Bu düğmeye bir kez daha dokunun.";
+    mTestMsg.classList.toggle('err', !ok);
+  });
+}
 for (const b of document.querySelectorAll('#mLedTestRow [data-led]')) {
   b.addEventListener('click', async () => {
     const mode = b.dataset.led;
@@ -3768,12 +4350,12 @@ for (const b of document.querySelectorAll('#mDispTestRow [data-disp]')) {
   });
 }
 document.getElementById('btn-m-test-walk-nohri').addEventListener('click', async () => {
-  await startMissionWalk('straight', { length: 0.5, hri_enabled: false });
-  mTestMsg.textContent = '0.5 m düz yürüme testi (HRI kapalı) başlatıldı.';
+  await startMissionWalk('straight', { length: 0.5, hri_enabled: false, loop: false });
+  mTestMsg.textContent = '0.5 m düz yürüme testi (insan tespiti kapalı) başlatıldı.';
 });
 document.getElementById('btn-m-test-walk-hri').addEventListener('click', async () => {
-  await startMissionWalk('straight', { length: 1.0, hri_enabled: true });
-  mTestMsg.textContent = '1.0 m düz yürüme testi (Görev açık) başlatıldı.';
+  await startMissionWalk('straight', { length: 1.0, hri_enabled: true, loop: false });
+  mTestMsg.textContent = '1.0 m düz yürüme testi (insan tespiti açık) başlatıldı.';
 });
 for (const b of document.querySelectorAll('#missionTestCard [data-sim]')) {
   b.addEventListener('click', async () => {
@@ -3783,7 +4365,7 @@ for (const b of document.querySelectorAll('#missionTestCard [data-sim]')) {
     if (res && res.result) {
       const s = res.result.summary;
       const lbl = s.label === 'good' ? 'İyi İnsan (Mavi Selektör)' : s.label === 'bad' ? 'Kötü İnsan (Kırmızı Selektör)' : s.class;
-      mTestMsg.textContent = 'Simülasyon (' + s.code + '): ' + s.window_count + '/' + s.min_encounters + ' tur · ort ' + (s.score !== null ? Number(s.score).toFixed(2) : '--') + ' → ' + lbl;
+      mTestMsg.textContent = 'Simülasyon (' + s.code + '): ' + s.window_count + '/' + s.min_encounters + ' karşılaşma · ort ' + (s.score !== null ? Number(s.score).toFixed(2) : '--') + ' → ' + lbl;
     }
   });
 }
@@ -3802,6 +4384,333 @@ document.getElementById('btn-m-cfg-reset').addEventListener('click', async () =>
     fillMissionConfigForm(res.config);
     mCfgMsg.textContent = 'Varsayılan görev ayarlarına dönüldü.';
   }
+});
+
+// ---- Phone voice: the page says what the robot does, through the phone's speaker ----
+// Phones play sound only after a tap. The page asks for it (the "Sesi Aç" banner; any first tap counts
+// too) and plays the clips as media elements: an iPhone's silent switch mutes Web Audio but not media,
+// and audioSession 'playback' (iOS 17+) keeps Web Audio playing too. The clip plays once each time the
+// robot starts to yield or to go.
+const VOICE_FOR = { yield_good: 'you_go', let_pass: 'you_go', pass: 'i_go', go: 'i_go' };
+const VOICE_NAMES = ['you_go', 'i_go'];
+let voiceOn = true, voiceLast = null, voiceSeen = false, voiceCtx = null, voiceSrc = null;
+let voiceReady = false, voiceLater = false;   // a tap allowed sound on this page / banner put off
+const voiceEl = {}, voiceBless = {}, voiceBuf = {};
+try { voiceOn = localStorage.getItem('voiceOn') !== 'off'; } catch (_) {}
+function voiceSession() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (_) {}
+}
+// A short two-tone signal made here (no file): the answer to "Sesi Aç"
+let voiceChimeUrl = null;
+function voiceChime() {
+  if (!voiceChimeUrl) {
+    const rate = 16000, n = Math.round(rate * 0.32), buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+    const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+    str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+    v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) {
+      const t = i / rate, f = t < 0.15 ? 880 : 1320, env = Math.min(1, i / 160, (n - i) / 400);
+      v.setInt16(44 + i * 2, Math.round(Math.sin(2 * Math.PI * f * t) * 0.45 * env * 32767), true);
+    }
+    voiceChimeUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+  }
+  const a = new Audio(voiceChimeUrl);
+  return a.play().then(() => true, () => false);
+}
+function voiceUnlock(chime) {
+  voiceSession();
+  for (const n of VOICE_NAMES) {
+    if (!voiceEl[n]) { const a = new Audio('/sound/' + n + '.mp3'); a.preload = 'auto'; voiceEl[n] = a; }
+    if (!voiceBless[n]) {
+      // started and stopped inside the tap: the phone then lets this element play later on its own
+      const a = voiceEl[n];
+      let p = null;
+      try { p = a.play(); a.pause(); } catch (_) { p = null; }
+      voiceBless[n] = Promise.resolve(p).then(() => true, (err) => {
+        if (err && err.name === 'NotAllowedError') { delete voiceBless[n]; return false; }
+        return true;   // "interrupted by pause()": allowed
+      }).then((ok) => { try { a.currentTime = 0; } catch (_) {} if (ok) { voiceReady = true; renderVoice(); } return ok; });
+    }
+  }
+  const AC = window.AudioContext || window.webkitAudioContext;   // a second way, where media fails
+  if (AC) {
+    try {
+      if (!voiceCtx) voiceCtx = new AC();
+      if (voiceCtx.state === 'suspended') voiceCtx.resume().catch(() => {});
+      const src = voiceCtx.createBufferSource();
+      src.buffer = voiceCtx.createBuffer(1, 1, 22050);
+      src.connect(voiceCtx.destination);
+      src.start(0);
+    } catch (_) {}
+  }
+  if (chime) return voiceChime().then((ok) => { if (ok) { voiceReady = true; renderVoice(); } return ok; });
+  return Promise.resolve(true);
+}
+function voiceLoad(name) {
+  if (!voiceCtx) return Promise.resolve(null);
+  if (!voiceBuf[name]) {
+    voiceBuf[name] = fetch('/sound/' + name + '.mp3')
+      .then((r) => { if (!r.ok) throw new Error('no clip'); return r.arrayBuffer(); })
+      .then((ab) => new Promise((ok, no) => voiceCtx.decodeAudioData(ab, ok, no)))  // the callback form: older Safari
+      .catch(() => { delete voiceBuf[name]; return null; });
+  }
+  return voiceBuf[name];
+}
+async function voicePlay(name) {
+  voiceSession();
+  for (const n of VOICE_NAMES) if (n !== name && voiceEl[n]) { try { voiceEl[n].pause(); } catch (_) {} }
+  if (voiceSrc) { try { voiceSrc.stop(); } catch (_) {} voiceSrc = null; }
+  const a = voiceEl[name] || new Audio('/sound/' + name + '.mp3');
+  voiceEl[name] = a;
+  try { await voiceBless[name]; } catch (_) {}
+  try {
+    a.muted = false;
+    try { a.currentTime = 0; } catch (_) {}
+    await a.play();
+    if (!voiceReady) { voiceReady = true; renderVoice(); }
+    return true;
+  } catch (err) {
+    if (err && err.name === 'NotAllowedError' && voiceReady) { voiceReady = false; renderVoice(); }
+  }
+  const buf = await voiceLoad(name);   // media refused: Web Audio, if a tap opened it
+  if (buf) {
+    try {
+      if (voiceCtx.state === 'suspended') await voiceCtx.resume();
+      if (voiceCtx.state !== 'running') return false;
+      voiceSrc = voiceCtx.createBufferSource();
+      voiceSrc.buffer = buf;
+      voiceSrc.connect(voiceCtx.destination);
+      voiceSrc.start(0);
+      return true;
+    } catch (_) {}
+  }
+  return false;
+}
+function handleVoice(h) {
+  const e = h.encounter;
+  const st = e && e.demo ? e.state : (h.enabled ? h.state : 'idle');
+  const clip = VOICE_FOR[st] || null;
+  if (!voiceSeen) { voiceSeen = true; voiceLast = clip; return; }  // a page opened mid-encounter stays quiet
+  if (clip === voiceLast) return;
+  voiceLast = clip;
+  if (clip && voiceOn) voicePlay(clip);
+}
+function renderVoice() {
+  const ask = voiceOn && !voiceReady;
+  for (const b of [document.getElementById('btn-m-voice'), document.getElementById('btn-au-voice')]) {
+    const on = voiceOn && voiceReady;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.querySelector('.voice-label').textContent = ask ? 'Sesi Aç' : 'Telefon Sesi';
+  }
+  document.getElementById('voiceBanner').hidden = !ask || voiceLater;
+}
+// "Sesi Aç" while sound is not allowed yet; afterwards the button turns the voice on and off
+async function toggleVoice() {
+  if (voiceOn && !voiceReady) { await voiceAllow(); return; }
+  voiceOn = !voiceOn;
+  try { localStorage.setItem('voiceOn', voiceOn ? 'on' : 'off'); } catch (_) {}
+  if (voiceOn) voiceUnlock(true);
+  else {
+    for (const n of VOICE_NAMES) if (voiceEl[n]) { try { voiceEl[n].pause(); } catch (_) {} }
+    if (voiceSrc) { try { voiceSrc.stop(); } catch (_) {} }
+  }
+  renderVoice();
+}
+async function voiceAllow() {
+  voiceOn = true;
+  try { localStorage.setItem('voiceOn', 'on'); } catch (_) {}
+  const ok = await voiceUnlock(true);
+  const msg = ok ? 'Telefon sesi açık: sinyali duyduysanız robot yol verirken ve geçerken telefondan konuşur.'
+    : 'Ses açılamadı: tarayıcı izin vermedi. Bir kez daha dokunun; telefonun ses düzeyine de bakın.';
+  for (const el of [mMsg, auMsg]) { el.textContent = msg; el.classList.toggle('err', !ok); }
+  renderVoice();
+  return ok;
+}
+document.getElementById('btn-m-voice').addEventListener('click', toggleVoice);
+document.getElementById('btn-au-voice').addEventListener('click', toggleVoice);
+document.getElementById('btn-voice-allow').addEventListener('click', voiceAllow);
+document.getElementById('btn-voice-later').addEventListener('click', () => { voiceLater = true; renderVoice(); });
+// any first tap or key on the page opens the sound quietly as well
+function voiceFirstTap() {
+  if (voiceOn && !voiceReady) voiceUnlock(false);
+  if (voiceReady) for (const ev of ['click', 'touchend', 'keydown']) document.removeEventListener(ev, voiceFirstTap, true);
+}
+for (const ev of ['click', 'touchend', 'keydown']) document.addEventListener(ev, voiceFirstTap, true);
+renderVoice();
+
+// ---- Autonomous screen: the camera full screen, what the robot does in one word, take over / hand back ----
+const auOverlay = document.getElementById('auOverlay');
+const auCmd = document.getElementById('auCmd');
+const auWord = document.getElementById('auWord');
+const auTitle = document.getElementById('auTitle');
+const auText = document.getElementById('auText');
+const auMsg = document.getElementById('auMsg');
+const btnAuGo = document.getElementById('btn-au-go');
+const btnAuHand = document.getElementById('btn-au-hand');
+let auOpen = false;
+
+function planSummary() {
+  if (planKind === 'saved') { const r = planSavedRoute(); return r ? 'kayıtlı rota ' + r.name : 'rota seçilmedi'; }
+  return 'ileri-geri ' + planNum(mPlanDist).toFixed(1) + ' m, hız ' + planNum(mPlanSpeed).toFixed(2)
+    + (planHri ? ', insan tespiti açık' : ', insan tespiti kapalı');
+}
+// [colour, word, title, text] for what the robot does now
+function autoView(s) {
+  const r = s && s.route ? s.route : null;
+  const st = r ? r.state : 'idle';
+  const h = (s && s.hri) || {};
+  const e = h.encounter || null;
+  const hs = e && e.demo ? e.state : h.state;
+  const msg = (r && r.message) || '';
+  if (st === 'paused') {
+    return /^Elle/.test(msg)
+      ? ['slow', 'ELLE SÜRÜŞ', 'Otonom duraklatıldı', 'Yön tuşlarıyla sür. Otonoma Al ile kaldığı yerden devam eder.']
+      : ['slow', 'DURAKLATILDI', 'Robot bekliyor', (msg ? msg + ' ' : '') + 'Otonoma Al ile devam eder.'];
+  }
+  if (st === 'waiting') return ['stop', 'ENGEL', 'Önünde engel var', 'Yol açılınca kendiliğinden devam eder.'];
+  if (st === 'running') {
+    if (hs === 'yield_good' || hs === 'let_pass') return ['yield', 'SİZ GEÇİN', 'Robot yol veriyor', msg];
+    if (hs === 'pass' || hs === 'go') return ['go', 'BEN GEÇİYORUM', 'Robot geçiyor', msg];
+    if (hs === 'stop') return ['stop', 'DURDU', 'Önünde biri var', msg || 'Kişiyi tanıyor.'];
+    if (hs === 'observe') return ['slow', 'BEKLİYOR', 'Kişiyi gözlüyor', msg];
+    if (h.approach) return ['slow', 'YAKLAŞIYOR', 'Tanımak için yaklaşıyor', msg];
+    return ['go', 'İLERLİYOR', 'Robot planı sürüyor', 'Yön tuşuna basarsan otonom duraklar ve sen sürersin. STOP görevi bitirir.'];
+  }
+  if (st === 'done') return ['off', 'TAMAMLANDI', 'Plan bitti', 'Otonoma Al ile planı yeniden başlatır.'];
+  if (st === 'error') return ['stop', 'HATA', 'Görev durdu', msg || 'Otonoma Al ile planı baştan başlatır.'];
+  if (st === 'stopped') return ['off', 'DURDURULDU', 'Görev durduruldu', 'Otonoma Al ile planı baştan başlatır.'];
+  return ['off', 'HAZIR', 'Plan: ' + planSummary(), 'Otonoma Al ile başlar. Yön tuşlarıyla istediğin an elle sürebilirsin.'];
+}
+// [text, count, percent or null] for how far the run got
+function autoProgress(s) {
+  const r = s && s.route ? s.route : null;
+  const st = r ? r.state : 'idle';
+  const d = s && s.odom && s.odom.ok ? Number(s.odom.distance) : null;
+  if (!r || !(RUN_STATES.includes(st) || st === 'done')) return ['Başlamadı', '', 0];
+  if (st === 'done') return ['Plan tamamlandı', d !== null ? d.toFixed(2) + ' m' : '', 100];
+  if (r.loop) {
+    const back = r.total === 2 && r.points[1][0] === 0 && r.points[1][1] === 0;
+    return [(back ? 'İleri-geri' : 'Nokta ' + Math.min(r.index + 1, r.total) + '/' + r.total) + ' · tur ' + (r.laps + 1),
+      d !== null ? d.toFixed(2) + ' m' : '', null];
+  }
+  if (r.total > 1) return ['Nokta ' + Math.min(r.index + 1, r.total) + '/' + r.total, d !== null ? d.toFixed(2) + ' m' : '', 100 * r.index / r.total];
+  const end = r.points && r.points.length ? Math.hypot(r.points[0][0], r.points[0][1]) : 0;
+  if (!end || d === null) return ['Düz gidiş', '', null];
+  return ['Düz gidiş', d.toFixed(2) + ' / ' + end.toFixed(1) + ' m', Math.min(100, 100 * d / end)];
+}
+function renderAuto(s) {
+  if (!auOpen) return;
+  const st = s.route ? s.route.state : 'idle';
+  const [cmd, word, title, text] = autoView(s);
+  auCmd.dataset.cmd = cmd;
+  auWord.textContent = word;
+  auTitle.textContent = title;
+  auText.textContent = text || '';
+  const [ptext, pcount, pct] = autoProgress(s);
+  document.getElementById('auProgText').textContent = ptext;
+  document.getElementById('auProgCount').textContent = pcount;
+  const fill = document.getElementById('auProgFill');
+  fill.style.width = (pct === null ? 100 : pct) + '%';
+  fill.parentElement.classList.toggle('complete', st === 'done');
+  const h = s.hri || {};
+  const model = missionStepModel(h.encounter || null, s);
+  document.getElementById('auSteps').replaceChildren(...model.map((m, i) => {
+    const li = document.createElement('li');
+    li.className = m.state + (m.tone ? ' tone-' + m.tone : '');
+    li.textContent = (i + 1) + ' ' + OP_STEP_SHORT[i];
+    li.title = m.title + ': ' + m.detail;
+    return li;
+  }));
+  const enc = h.encounter;
+  document.getElementById('auPerson').textContent = 'Kişi: ' + ((enc && enc.person) || h.person || '--');
+  const dm = enc && enc.distance_m;
+  document.getElementById('auDist').textContent = 'Mesafe: ' + (dm !== null && dm !== undefined ? Number(dm).toFixed(2) + ' m'
+    : (s.tof_m !== null && s.tof_m !== undefined ? (s.tof_m * 100).toFixed(0) + ' cm (ToF)' : '--'));
+  document.getElementById('auSpeed').textContent = 'Hız: ' + speed.toFixed(2);
+  btnAuGo.disabled = st === 'running' || st === 'waiting' || planStarting;
+  btnAuHand.disabled = !(st === 'running' || st === 'waiting');
+}
+function openAuto(start) {
+  if (opOpen) return;
+  voiceUnlock();
+  if (!auOpen) {
+    auOpen = true;
+    overlayOn = true;
+    auOverlay.hidden = false;
+    document.body.classList.add('op-open');
+    document.querySelector('.app').inert = true;  // aria-modal: Tab stays inside the screen
+    mToasts.replaceChildren();
+    auOverlay.appendChild(mToasts);
+    document.getElementById('auCam').appendChild(camBox);
+    if (!camImg.src || !camImg.src.includes('/stream')) openStream();
+    try { const p = auOverlay.requestFullscreen && auOverlay.requestFullscreen(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
+    auMsg.textContent = '';
+    auMsg.classList.remove('err');
+    if (lastStatus) renderAuto(lastStatus);
+  }
+  document.getElementById('btn-au-stop').focus();
+  if (start) autoGo(auMsg);
+}
+function closeAuto() {
+  if (!auOpen) return;
+  auOpen = false;
+  overlayOn = false;
+  releaseKeys();  // what the keys drive stops; a running plan goes on (Görev tab: Elle Devral, STOP)
+  auOverlay.hidden = true;
+  document.body.classList.remove('op-open');
+  document.querySelector('.app').inert = false;
+  auOverlay.after(mToasts);
+  if (CAMERA_TABS.includes(currentTab)) camSlot(currentTab).prepend(camBox);
+  else { camImg.src = ''; showCamWaiting(); }
+  try { const p = document.fullscreenElement && document.exitFullscreen && document.exitFullscreen(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
+  btnMPlanStart.focus();
+}
+// Otonoma Al: a paused run goes on from where the robot now is; otherwise the plan starts.
+async function autoGo(msgEl) {
+  voiceUnlock();
+  const st = runStatus ? runStatus.state : 'idle';
+  if (st === 'running' || st === 'waiting') return;
+  if (st === 'paused') {
+    driveQuiet();  // else a held key's heartbeat pauses it again at once
+    const res = await missionPost('/route/resume', {}, msgEl, 'Devam ettirilemedi');
+    if (res) { renderRun(res.route); msgEl.textContent = 'Otonom devam ediyor.'; }
+    return;
+  }
+  await startPlan(msgEl);
+}
+// Elle Devral: the robot stops and waits; the drive keys and the pad then drive it.
+async function autoHand(msgEl) {
+  const st = runStatus ? runStatus.state : 'idle';
+  if (st !== 'running' && st !== 'waiting') return;
+  const res = await missionPost('/route/pause', { why: 'hand' }, msgEl, 'Duraklatılamadı');
+  if (res) { renderRun(res.route); msgEl.textContent = 'Elle devralındı: yön tuşlarıyla sür.'; }
+}
+async function autoStop(msgEl) {
+  stopNow();
+  if (await missionPost('/mission/stop', {}, msgEl, 'Durdurulamadı')) msgEl.textContent = 'Durduruldu.';
+}
+btnAuGo.addEventListener('click', () => autoGo(auMsg));
+btnAuHand.addEventListener('click', () => autoHand(auMsg));
+document.getElementById('btn-au-stop').addEventListener('click', () => autoStop(auMsg));
+document.getElementById('btn-au-exit').addEventListener('click', closeAuto);
+document.getElementById('btn-au-try').addEventListener('click', async () => {
+  voiceUnlock();
+  const ok = await voicePlay(voiceLast === 'i_go' ? 'i_go' : 'you_go');
+  auMsg.textContent = ok ? 'Ses çalındı. Duyulmadıysa telefonun medya ses düzeyine bakın.' : "Ses çalınamadı: tarayıcı izin vermedi. Bu düğmeye bir kez daha dokunun.";
+  auMsg.classList.toggle('err', !ok);
+});
+document.addEventListener('fullscreenchange', () => {
+  if (auOpen && !document.fullscreenElement) closeAuto();
+});
+window.addEventListener('keydown', (e) => {
+  if (!auOpen || isTyping(e) || e.repeat) return;
+  if (e.code === 'KeyO') { e.preventDefault(); autoGo(auMsg); }
+  else if (e.code === 'KeyH') { e.preventDefault(); autoHand(auMsg); }
+  else if (e.code === 'KeyV') { e.preventDefault(); toggleVoice(); }
+  else if (e.code === 'KeyT') { e.preventDefault(); document.getElementById('btn-au-try').click(); }
+  else if (e.code === 'Escape') { e.preventDefault(); closeAuto(); }
 });
 
 updateRouteUi();
@@ -4141,6 +5050,7 @@ class TeleopState:
         self.tracks = []           # [{"face", "id", "sim", "t_id", "seen"}], guarded by self.lock
         self.last_analyzed = None  # (bgr image, faces, monotonic time) of the last detection
         self.person_display = None  # person_display.PersonDisplay: the robot's screen
+        self.link_display = None    # link_display.LinkDisplay: the address + QR page on that screen
         self.enroll_progress = {"active": False, "samples": 0, "needed": AUTO_SAMPLES, "problem": None, "t": 0.0}
         if FACE_ENABLED:
             try:
@@ -4216,6 +5126,13 @@ class TeleopState:
                 except Exception as exc:
                     self.person_display = None
                     print(f"Person display off: {exc}", flush=True)
+
+        if LINK_DISPLAY:
+            try:
+                self._start_link_display()
+            except Exception as exc:
+                self.link_display = None
+                print(f"Link page off: {exc}", flush=True)
 
         # Operator-driven mission (operator_mode.py) and the motion understanding test (motion_probe.py),
         # both ticked ~10x a second by one helper thread.
@@ -4317,6 +5234,7 @@ class TeleopState:
             "odom": self.odom.state() if getattr(self, "odom", None) else None,
             "tof_m": self.tof_m,
             "enroll": self._enroll_status(),
+            "link_url": self.link_display.url() if self.link_display is not None else None,
         }
 
     def _start_display(self):
@@ -4354,9 +5272,46 @@ class TeleopState:
         book = self.book
         self.person_display = PersonDisplay(
             publish, lambda code: book.label(code) if book is not None else None,
-            encounter=self.encounters.display_state if self.encounters is not None else None)
+            encounter=self.encounters.display_state if self.encounters is not None else None,
+            hold_after=lambda: self.mission_config.get("display_hold_s", 5.0))
         threading.Thread(target=self.person_display.loop, daemon=True).start()
         print("Person display on (labels from the yield scores)", flush=True)
+
+    def _start_link_display(self):
+        """The web UI's address and its QR code on a display page of their own: header and body
+        fragments (the page dots in the footer stay the driver's)."""
+        from duckietown_msgs.msg import DisplayFragment
+        from sensor_msgs.msg import Image as ImageMsg, RegionOfInterest
+        from link_display import LinkDisplay
+
+        pub = rospy.Publisher(f"/{self.vehicle}/display_driver_node/fragments", DisplayFragment, queue_size=2)
+        try:
+            from duckietown.utils.image.ros import mono8_to_imgmsg as to_imgmsg
+        except Exception:
+            def to_imgmsg(frame):
+                h, w = frame.shape
+                return ImageMsg(height=h, width=w, encoding="mono8", step=w * 8, data=frame.tobytes())
+
+        def send(frag_id, region, part):
+            h, w = part.shape
+            msg = DisplayFragment()
+            msg.header.stamp = rospy.Time.now()
+            msg.id = frag_id
+            msg.region = region
+            msg.page = LINK_PAGE
+            msg.data = to_imgmsg(part)  # row slices of a C-contiguous frame stay contiguous
+            msg.location = RegionOfInterest(x_offset=0, y_offset=0, width=w, height=h)
+            msg.z = LINK_Z
+            msg.ttl = LINK_TTL_S
+            pub.publish(msg)
+
+        def publish(frame):  # 60 x 128: rows 0-15 header, 16-59 body
+            send("hri_link_header", DisplayFragment.REGION_HEADER, frame[:16])
+            send("hri_link_body", DisplayFragment.REGION_BODY, frame[16:60])
+
+        self.link_display = LinkDisplay(publish, PORT)
+        threading.Thread(target=self.link_display.loop, daemon=True).start()
+        print(f"Link page on (display page {LINK_PAGE}: address and QR code)", flush=True)
 
     def _embed(self, img, face):
         """SFace embedding of one face (None if too small). Loads the model on first use.
@@ -4789,9 +5744,21 @@ class TeleopState:
                 if len(self.cmd_seq) > 32:  # forget pages that stopped sending a minute ago
                     self.cmd_seq = {k: v for k, v in self.cmd_seq.items() if now - v[1] < 60.0}
                 self.cmd_seq[cid] = (seq, now)
+            # The person takes over. A drive key while a route drives pauses it (manual drive; the
+            # plan is kept, "Otonoma Al" resumes it from wherever the robot then is); while it is
+            # paused the keys just drive. STOP (why "st") and a stop while it drives end the route.
             route = getattr(self, "route", None)
             if route is not None and route.active():
-                route.stop("Stopped: STOP or a drive key was pressed.")  # the person takes over
+                rstate = route.state_now()
+                moving = left != 0.0 or right != 0.0
+                if why == "st":
+                    route.stop("Durduruldu: STOP basıldı.")
+                elif rstate == "paused":
+                    pass
+                elif moving:
+                    route.pause("Elle sürüş: otonom duraklatıldı. Otonoma Al ile devam eder.", stop_wheels=False)
+                else:
+                    route.stop("Durduruldu: dur komutu geldi.")
             blocked = None
             if op is not None and op.active:
                 left, right, blocked = op.filter_wheels(left, right)
@@ -5010,11 +5977,13 @@ class TeleopHandler(http.server.BaseHTTPRequestHandler):
             data = json.loads((self.rfile.read(length) if length > 0 else b"{}").decode("utf-8"))
             action = self.path[len("/route/"):]
             if action == "start":
-                route.start(data.get("points"), data.get("speed", 0.3))
+                route.start(data.get("points"), data.get("speed", 0.3), loop=bool(data.get("loop", False)))
             elif action == "stop":
-                route.stop("Stopped.")
+                route.stop("Durduruldu.")
             elif action == "pause":
-                route.pause()
+                # "Elle Devral": the person drives now; the page reads "Elle..." as manual drive
+                route.pause("Elle devralındı: robot durdu. Yön tuşlarıyla sür, Otonoma Al ile devam eder."
+                            if data.get("why") == "hand" else "Duraklatıldı.")
             elif action == "resume":
                 route.resume()
             elif action == "save":
@@ -5103,7 +6072,7 @@ class TeleopHandler(http.server.BaseHTTPRequestHandler):
             if action == "stop":
                 route = getattr(STATE, "route", None)
                 if route is not None and route.active():
-                    route.stop("Stopped.")
+                    route.stop("Durduruldu.")
                 STATE.stop()
                 if STATE.person_display is not None:
                     STATE.person_display.clear_override()
@@ -5185,7 +6154,7 @@ class TeleopHandler(http.server.BaseHTTPRequestHandler):
                 if not code:
                     parts = STATE._participants()
                     code = parts[0] if parts else "Sim-1"
-                min_enc = int(STATE.mission_config.get("min_encounters", 5))
+                min_enc = int(STATE.mission_config.get("min_encounters", 3))
                 if sim_action in ("yield", "no_yield"):
                     res = STATE.encounters.simulate_encounter(code, sim_action)
                     lbl = res["summary"].get("label")
@@ -5277,6 +6246,22 @@ class TeleopHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, **STATE.power.state()})
         elif self.path == "/drive/log":
             self._send_json(200, {"now": int(time.monotonic() * 1000), "log": list(STATE.drive_log)})
+        elif self.path.startswith("/sound/") and self.path.endswith(".mp3"):
+            # the lines the phone says during an encounter (voice_clips.py); cached by the browser
+            try:
+                import voice_clips
+                body = voice_clips.clip(self.path[len("/sound/"):-len(".mp3")])
+            except Exception:
+                body = None
+            if body is None:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "max-age=86400")
+            self.end_headers()
+            self.wfile.write(body)
         elif self.path.split("?", 1)[0] == "/stream":  # ?t=... only busts the browser cache
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")

@@ -170,11 +170,14 @@ class PersonDisplay:
     someone is in view. publish(frame) gets a 44 x 128 uint8 array. A frame left unrefreshed
     expires on the display by itself (the fragment's TTL), so nothing has to be cleared."""
 
-    def __init__(self, publish, label_of, encounter=None, clock=time.monotonic):
+    def __init__(self, publish, label_of, encounter=None, clock=time.monotonic, hold_after=None):
         self.publish = publish
         self.label_of = label_of        # code -> "good" | "bad" | None
         self.encounter = encounter      # -> (code or None, mode) during an encounter, else None
         self.clock = clock
+        self.hold_after = hold_after    # -> seconds the good/bad animation goes on after an encounter
+        self._enc_name = None           # the person of the encounter being shown
+        self._after = None              # (name, label, until): the animation still running after it
         self.lock = threading.Lock()
         self.person = None      # (name or None, ) of the face being shown
         self.seen = -1e9
@@ -229,14 +232,34 @@ class PersonDisplay:
             name, label, mode = ov
         else:
             enc = self.encounter() if self.encounter else None
+            now = self.clock()
             if enc is not None:
                 name, mode = enc
                 label = self.label_of(name) if name else None
+                with self.lock:
+                    self._enc_name, self._after = name, None
             else:
+                with self.lock:
+                    ended, self._enc_name = self._enc_name, None
+                if ended:
+                    # the encounter just ended: a good / bad person's animation goes on a while (the
+                    # label may be new: decided by this encounter's score)
+                    lbl = self.label_of(ended)
+                    hold = float(self.hold_after()) if self.hold_after else 0.0
+                    if lbl in LABELS and hold > 0:
+                        with self.lock:
+                            self._after = (ended, lbl, now + hold)
                 cur = self.current()
-                if cur is None:
+                with self.lock:
+                    after = self._after if self._after is not None and now < self._after[2] else None
+                    if after is None:
+                        self._after = None
+                if after is not None and (cur is None or cur[0] in (None, after[0])):
+                    name, label, mode = after[0], after[1], None
+                elif cur is None:
                     return False
-                (name, label), mode = cur, None
+                else:
+                    (name, label), mode = cur, None
         with self.lock:
             k = self.k
             self.k += 1

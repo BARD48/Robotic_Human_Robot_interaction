@@ -1,15 +1,16 @@
-"""Who yields to whom: per-person encounter record and 5-encounter analysis for the Mission/HRI system.
+"""Who yields to whom: per-person encounter record and running-average analysis for the Mission/HRI system.
 
 Every encounter with a recognized person is one of two outcomes, nothing in between:
   +1  yielded       the person let the robot go first: stood still, stepped back or stepped aside
    0  did not yield the person went first: kept walking towards or past the robot, also after a pause,
                     or walked off just as the robot started to pass, or came into the safety distance
-After at least MIN_ENCOUNTERS encounters (default 5), the share of yields over the last WINDOW encounters
-sets the person's label:
+After at least MIN_ENCOUNTERS encounters (default 3), the average score over the last WINDOW encounters
+(default 5; scoring goes on after the label) sets the person's label:
   share >= GOOD_MIN  "yielder"     -> label good (İyi İnsan): robot stops + blue flash + yields
   share <  GOOD_MIN  "non_yielder" -> label bad (Kötü İnsan): robot red flash + passes without yielding
   fewer than min_encounters: "new" -> the robot observes and scores the encounter on the spot
-(default: 3 of 5 yields = good, 2 of 5 or fewer = bad). Old +0.5 ("hesitated") scores read as 0: the person
+(default since 12-19: average >= 0.5 = good, below = bad; 2 of 3 or 2 of 4 yields is good). Old +0.5
+("hesitated") scores read as 0: the person
 did not clearly yield.
 """
 
@@ -21,8 +22,8 @@ import threading
 import time
 
 WINDOW = 5
-MIN_ENCOUNTERS = 5
-GOOD_MIN = 0.6           # share of yields needed for "good"; below it is "bad"
+MIN_ENCOUNTERS = 3       # 12-19 (user): a label after 3 encounters, not 5
+GOOD_MIN = 0.5           # average score needed for "good" (0.5 and above); below it is "bad"
 YIELDER_MIN = GOOD_MIN
 
 SCORE_CLEAR = 1.0        # yielded

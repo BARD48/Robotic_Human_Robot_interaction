@@ -4,15 +4,18 @@ The route is in the odometry frame: the robot starts at (0, 0) facing +y. Starti
 the odometry, so a route always begins where the robot stands, in the direction it faces.
 
 Per waypoint: pivot towards it while the heading error is large (outer wheel forward, inner wheel
-still: turns never depend on a wheel's reverse power), else drive along the leg:
+still: turns never depend on a wheel's reverse power; the left wheel cannot drive backwards), else
+drive along the leg. A pivot keeps one direction until it is done (no flipping at +-180 degrees), a
+U-turn goes left (the strong right wheel pushes), and the outer wheel is pushed harder when the heading
+stops changing (stick-slip on the floor), so turns neither stutter nor stall:
   - pure pursuit: aim at a point LOOKAHEAD_M ahead on the line between the two waypoints, so a
     sideways drift is steered back onto the line (not only re-aimed at the waypoint);
   - damping: the measured turn rate (gyro) is subtracted, so corrections do not zig-zag;
   - drift correction: a steady pull to one side (unequal friction or motors) is integrated into a
     trim that cancels it. The trim is kept after each run (on_trim), so the next run starts with it.
 Safety: the run pauses while no page is polling, does not drive forward while the front ToF sees
-an obstacle (pivoting away is allowed), stops when it makes no progress, and ends on any manual
-drive command (the server calls stop()).
+an obstacle (pivoting away is allowed), pauses when it makes no progress (Otonoma Al tries again),
+and a manual drive key pauses it (the operator takes over; STOP ends it).
 Optional gate (the HRI encounter, encounter.py): asked every step; it can hold the robot still,
 cap its speed, or pause the run. Optional loop: after the last waypoint start again at the first
 (corridor mode: there and back until stopped).
@@ -28,16 +31,40 @@ RATE_HZ = 20
 REACH_M = 0.04                     # a waypoint is reached this close
 PASS_M = 0.12                      # ... or when passed (beyond it along the leg) within this distance
 TURN_START_RAD = math.radians(35)  # heading error above this: stop and turn in place
-TURN_DONE_RAD = math.radians(8)    # turning ends below this
-TURN_MIN, TURN_MAX = 0.26, 0.50    # outer wheel command while pivoting
-TURN_GAIN = 0.35                   # outer wheel command per radian of error while pivoting
-STEER_GAIN = 1.8                   # steering per radian of heading error while driving
+TURN_DONE_RAD = math.radians(4)    # turning ends below this (12-19 evening: 8 left the robot short)
+TURN_MIN, TURN_MAX = 0.45, 0.62    # outer wheel command while pivoting. 12-19 on the floor: at 0.40 the
+                                   # robot stalled half-way through a U-turn, at 0.50 it turned in jerks
+TURN_GAIN = 0.25                   # ... TURN_MIN + this per radian of error still to turn
+TURN_STALL_S = 0.25                # heading unchanged this long while pivoting = stuck: push harder ...
+TURN_STALL_RAD = 0.02              # ... (changed by less than this)
+TURN_KICK_STEP = 0.05              # ... by this much each time (and back down while it turns)
+TURN_KICK_MAX = 0.25               # ... at most this much on top
+TURN_CMD_MAX = 0.85                # the outer wheel's command never above this
+U_TURN_LEFT_RAD = math.radians(150)  # a turn bigger than this either way goes left (right wheel pushes)
+PIVOT_SHIFT_M = 0.12               # a U-turn on the still left wheel moves the robot this far to its left
+                                   # (the wheel base, 0.10 m, plus slip; 12-19 evening trace: 0.12-0.14).
+                                   # On a route of U-turns only (the there-and-back corridor) each leg is
+                                   # driven half of it to the right of the drawn line: the pivot then puts
+                                   # the robot onto the next leg's line, with no arc back to it afterwards
+TURN_LEAD_S = 0.05                 # end the pivot this early at the (smoothed) turn rate. Measured on the
+                                   # robot 12-19 evening: after the stop it turns on only 2-5 degrees (at
+                                   # ~1 rad/s). 0.25 s / 18 degrees (from a model) left it ~20 degrees short,
+                                   # and driving cannot take that out quickly (see STEER_* below)
+TURN_LEAD_MAX_RAD = math.radians(5)  # ... but never more than this early. A little short is the better
+                                   # side: it never pivots back, and driving corrects a few degrees
+TURN_SETTLE_S = 0.15               # after a pivot the wheels stand this long: the turn dies out first
+TURN_SLOW_RAD = math.radians(45)   # the extra push is dropped this close to the end of a pivot
+STEER_GAIN = 1.8                   # steering per radian of heading error while driving. On the floor the
+                                   # robot turns at most ~0.5 rad/s while driving (even at 0.15 / 0.70),
+                                   # a pivot ~1 rad/s: so heading is set by the pivot, driving only trims it
 STEER_MAX = 0.85                   # at most this share of the base speed
 LOOKAHEAD_M = 0.35                 # pure pursuit: aim this far ahead on the leg
 STEER_DAMP = 0.25                  # steering taken off per rad/s of measured turning
 TRIM_GAIN = 0.35                   # drift correction: trim change per radian-second of error
 TRIM_MAX = 0.25                    # the trim never steers more than this share of the base speed
-TRIM_LEARN_RAD = 0.25              # only learn while roughly on course (not while re-aiming)
+TRIM_LEARN_RAD = 0.12              # only learn while on course (not while re-aiming) ...
+TRIM_LEARN_M = 0.03                # ... and on the line: not while coming back to it after a pivot, which
+                                   # taught the trim a steady left pull and swung the robot past the line
 TRIM_KEEP_S = 1.5                  # a run with this much driving keeps its trim fully; shorter: in part
 SPEED_MIN, SPEED_MAX = 0.15, 0.5   # allowed route speeds (wheel command)
 SLOW_SHARE = 0.75                  # slowing down keeps at least this share of the route speed
@@ -53,10 +80,34 @@ STUCK_PROGRESS_RAD = 0.1           # turning: ... or this much less heading erro
 MAX_POINTS = 200
 MAX_COORD_M = 10.0
 MAX_RUN_S = 900
-MAX_LOOP_RUN_S = 3600              # corridor mode: there and back for up to an hour
+MAX_LOOP_RUN_S = 4 * 3600          # loop (autonomous drive): runs until STOP, at most 4 hours
 ENCOUNTER_CAP = 0.25               # speed while the gate says "slow" (an HRI encounter)
 
 ACTIVE = ("running", "paused", "waiting")
+
+
+def _shift_right(px, py, tx, ty, d):
+    """The leg (px, py) -> (tx, ty) moved d metres to its right."""
+    lx, ly = tx - px, ty - py
+    n = math.hypot(lx, ly)
+    if n <= 1e-6:
+        return px, py, tx, ty
+    rx, ry = ly / n * d, -lx / n * d
+    return px + rx, py + ry, tx + rx, ty + ry
+
+
+def _u_turns_only(pts, loop):
+    """True for a looping route whose every corner is a U-turn (the there-and-back corridor)."""
+    if not loop or len(pts) < 2:
+        return False
+    n = len(pts)
+    for k in range(n):
+        a, b, c = pts[k - 1], pts[k], pts[(k + 1) % n]
+        h1 = math.atan2(b[1] - a[1], b[0] - a[0])
+        h2 = math.atan2(c[1] - b[1], c[0] - b[0])
+        if a == b or b == c or abs(_wrap(h2 - h1)) < U_TURN_LEFT_RAD:
+            return False
+    return True
 
 
 def _wrap(a):
@@ -102,6 +153,11 @@ class RouteFollower:
         self.message = ""
         self._run = 0                      # bumps on every start/stop: an old loop exits
         self._turning = False
+        self._turn_dir = 0                  # +1 left / -1 right while pivoting
+        self._kick = 0.0                    # extra outer-wheel push against a stalled pivot
+        self._turn_ref = (0.0, 0.0)         # (heading, when) last time the pivot made headway
+        self._turn_rate = 0.0               # smoothed |turn rate| while pivoting (stick-slip makes it jumpy)
+        self._settle_until = 0.0            # after a pivot: wheels still until then
         self._clear_since = None
         self._started = 0.0
         self._prog = (None, float("inf"), 0.0)  # (waypoint, best progress value, when)
@@ -115,8 +171,16 @@ class RouteFollower:
         self._get_obstacle_m = get_obstacle_m
         self._get_encounter_cap = get_encounter_cap
         self.loop = False                   # corridor: start over after the last waypoint
+        self._side = 0.0                    # legs driven this far right of the drawn line (U-turn routes)
         self.laps = 0
         self._held = False
+
+    def _drive_msg(self):
+        """What the run says while it drives (call with the lock held or after start set points/loop)."""
+        if not self.loop:
+            return "Rotayı sürüyor."
+        back = len(self.points) == 2 and tuple(self.points[1]) == (0.0, 0.0)
+        return "İleri-geri sürüyor." if back else "Rotayı STOP'a kadar tekrar sürüyor."
 
     def _obstacle_m(self):
         v = self._get_obstacle_m() if self._get_obstacle_m is not None else OBSTACLE_M
@@ -132,13 +196,14 @@ class RouteFollower:
         speed = _clamp(float(speed), SPEED_MIN, SPEED_MAX)
         pose = self._get_pose()
         if not pose or not pose.get("ok"):
-            raise ValueError("No odometry: the wheel encoders are not reporting.")
+            raise ValueError("Odometri yok: teker enkoderleri veri göndermiyor.")
         with self.lock:
             self._run += 1
             run = self._run
             self.points, self.index, self.speed = pts, 0, speed
             self.loop, self.laps, self._held = bool(loop), 0, False
-            self.state, self.message = "running", "Driving the corridor." if loop else "Driving the route."
+            self._side = PIVOT_SHIFT_M / 2 if _u_turns_only(pts, self.loop) else 0.0
+            self.state, self.message = "running", self._drive_msg()
             self._turning, self._clear_since = False, None
             self._started = self._clock()
             self._prog = (None, float("inf"), self._started)
@@ -149,7 +214,7 @@ class RouteFollower:
             threading.Thread(target=self._loop, args=(run,), daemon=True).start()
         return run
 
-    def stop(self, message="Stopped."):
+    def stop(self, message="Durduruldu."):
         with self.lock:
             was_active = self.state in ACTIVE
             self._run += 1
@@ -159,19 +224,24 @@ class RouteFollower:
             self._stop_wheels()
         return was_active
 
-    def pause(self):
+    def pause(self, message="Duraklatıldı.", stop_wheels=True):
         with self.lock:
             if self.state not in ("running", "waiting"):
                 return False
-            self.state, self.message = "paused", "Paused."
-        self._stop_wheels()
+            self.state, self.message = "paused", message
+        if stop_wheels:
+            self._stop_wheels()
         return True
+
+    def state_now(self):
+        with self.lock:
+            return self.state
 
     def resume(self):
         with self.lock:
             if self.state != "paused":
                 return False
-            self.state, self.message = "running", "Driving the corridor." if self.loop else "Driving the route."
+            self.state, self.message = "running", self._drive_msg()
             self._turning = False
             self._prog = (None, float("inf"), self._clock())
         return True
@@ -234,12 +304,12 @@ class RouteFollower:
             state = self.state
         now = self._clock()
         if now - self._started > (MAX_LOOP_RUN_S if self.loop else MAX_RUN_S):
-            self._finish(run, "stopped", "Stopped: the run took too long.")
+            self._finish(run, "stopped", "Durdu: sürüş çok uzun sürdü.")
             return False
         if not self._client_alive():
             with self.lock:
                 if run == self._run and self.state in ("running", "waiting"):
-                    self.state, self.message = "paused", "Paused: the page stopped answering. Press Resume."
+                    self.state, self.message = "paused", "Duraklatıldı: sayfa cevap vermedi. Otonoma Al ile devam eder."
             self._stop_wheels()
             return True
         if state == "paused":
@@ -248,7 +318,7 @@ class RouteFollower:
 
         pose = self._get_pose()
         if not pose or not pose.get("ok"):
-            self._finish(run, "error", "Stopped: odometry lost (no wheel encoder data).")
+            self._finish(run, "error", "Durdu: odometri kayboldu (teker enkoderinden veri yok).")
             return False
         x, y, th = pose["x"], pose["y"], pose["theta"]
 
@@ -258,9 +328,11 @@ class RouteFollower:
             pts, i = self.points, self.index
         while True:
             tx, ty = pts[i]
+            px, py = pts[i - 1] if i > 0 or self.loop else (0.0, 0.0)
+            if self._side:
+                px, py, tx, ty = _shift_right(px, py, tx, ty, self._side)
             dx, dy = tx - x, ty - y
             dist = math.hypot(dx, dy)
-            px, py = pts[i - 1] if i > 0 or self.loop else (0.0, 0.0)
             lx, ly = tx - px, ty - py  # the leg towards this waypoint
             passed = dist < PASS_M and (x - tx) * lx + (y - ty) * ly > 0
             if dist >= REACH_M and not passed:
@@ -276,15 +348,32 @@ class RouteFollower:
                 with self.lock:
                     if run == self._run:
                         self.index = i
-                self._finish(run, "done", "Route finished.")
+                self._finish(run, "done", "Rota tamamlandı.")
                 return False
         with self.lock:
             if run == self._run:
                 self.index = i
 
         err = _wrap(math.atan2(dy, dx) - th)  # > 0: the waypoint is to the left
-        if self._turning or abs(err) > TURN_START_RAD:
-            self._turning = abs(err) > TURN_DONE_RAD
+        aim, cross = self._pursuit(x, y, th, px, py, tx, ty, err)
+        if not self._turning and abs(err) > TURN_START_RAD:
+            self._turning = True
+            self._turn_dir = 1 if (err > 0 or err < -U_TURN_LEFT_RAD) else -1
+            self._kick, self._turn_ref, self._turn_rate = 0.0, (th, now), 0.0
+        turn_left = 0.0  # angle still to turn, in the pivot's own direction
+        if self._turning:
+            # Pivot onto the heading driving will want: the pure-pursuit aim from where the robot is
+            # now. A pivot on one wheel moves the robot ~10 cm sideways; aiming at the far waypoint
+            # (as before 12-19 evening) then left it ~15 degrees off the line, and driving needed
+            # most of a leg to come back.
+            turn_left = aim * self._turn_dir
+            if turn_left < -0.5:          # across +-180 degrees: the same way round, not back
+                turn_left += 2 * math.pi
+            self._turn_rate = 0.6 * self._turn_rate + 0.4 * abs(float(pose.get("w") or 0.0))
+            lead = min(TURN_LEAD_MAX_RAD, self._turn_rate * TURN_LEAD_S)
+            if turn_left <= TURN_DONE_RAD + lead:  # done (an overshoot also ends it: never pivots back)
+                self._turning = False
+                self._settle_until = now + TURN_SETTLE_S
 
         # HRI encounter: a person ahead may hold the robot still or slow it down.
         cap = None
@@ -293,7 +382,7 @@ class RouteFollower:
             if action == "pause":
                 with self.lock:
                     if run == self._run and self.state in ("running", "waiting"):
-                        self.state, self.message = "paused", gmsg or "Paused."
+                        self.state, self.message = "paused", gmsg or "Duraklatıldı."
                 self._stop_wheels()
                 return True
             if action == "hold":
@@ -316,7 +405,7 @@ class RouteFollower:
                 self._held = False
                 with self.lock:
                     if run == self._run and self.state == "running":
-                        self.message = "Driving the corridor." if self.loop else "Driving the route."
+                        self.message = self._drive_msg()
 
         # An obstacle in front (ToF) only stops driving forward: pivoting stays allowed, so the
         # robot can turn away from a wall. Waiting does not count as being stuck.
@@ -330,7 +419,7 @@ class RouteFollower:
             if blocked or (state == "waiting" and now - self._clear_since < OBSTACLE_CLEAR_S):
                 with self.lock:
                     if run == self._run and self.state == "running":
-                        self.state, self.message = "waiting", "Obstacle ahead: waiting for the path to clear."
+                        self.state, self.message = "waiting", "Önde engel: yolun açılması bekleniyor."
                 self._set_wheels(0.0, 0.0)
                 self._prog = (None, float("inf"), now)
                 self._t_last = None  # waiting is not driving time
@@ -339,51 +428,59 @@ class RouteFollower:
         if state == "waiting":
             with self.lock:
                 if run == self._run and self.state == "waiting":
-                    self.state, self.message = "running", "Driving the route."
+                    self.state, self.message = "running", self._drive_msg()
 
         # Stuck: wheels turning but the robot neither turns towards the point (while pivoting; a
         # pivot moves the centre, so distance says nothing then) nor gets closer (while driving).
         # Wheels in the air, slipping, blocked, or a wrong heading sign.
         key = (i, self._turning)
-        value, need = (abs(err), STUCK_PROGRESS_RAD) if self._turning else (dist, STUCK_PROGRESS_M)
+        value, need = (turn_left, STUCK_PROGRESS_RAD) if self._turning else (dist, STUCK_PROGRESS_M)
         wp, best, since = self._prog
         if wp != key or value < best - need:
             self._prog = (key, value, now)
         elif now - since > STUCK_S:
-            self._finish(run, "error", f"Stopped: no progress towards point {i + 1} for {STUCK_S:g} s. "
-                         "Are the wheels on the floor? (In the air they turn but the robot does not move.)")
-            return False
+            # paused, not ended: the operator frees the robot and Otonoma Al tries again
+            with self.lock:
+                if run == self._run and self.state == "running":
+                    self.state = "paused"
+                    self.message = (f"Takıldı: {STUCK_S:g} s boyunca {i + 1}. noktaya ilerleyemedi. "
+                                    "Robotu serbest bırakın, Otonoma Al ile tekrar dener.")
+            self._stop_wheels()
+            self._turning = False
+            self._log(now, i, x, y, th, err, "stuck", 0.0, 0.0)
+            return True
 
         if self._turning:
             self._t_last = None
-            w = _clamp(abs(err) * TURN_GAIN, TURN_MIN, TURN_MAX)
-            left, right = (0.0, w) if err > 0 else (w, 0.0)  # pivot on the inner wheel
+            ref_th, ref_t = self._turn_ref
+            if abs(_wrap(th - ref_th)) > TURN_STALL_RAD:   # turning: ease the extra push off again
+                self._turn_ref = (th, now)
+                self._kick = max(0.0, self._kick - TURN_KICK_STEP / 2)
+            elif now - ref_t > TURN_STALL_S:              # stuck in place (stick-slip): push harder
+                self._turn_ref = (ref_th, now)
+                self._kick = min(TURN_KICK_MAX, self._kick + TURN_KICK_STEP)
+            if turn_left < TURN_SLOW_RAD and abs(_wrap(th - ref_th)) > TURN_STALL_RAD:
+                self._kick = 0.0                           # nearly there and turning: no extra push
+            w = min(TURN_CMD_MAX, _clamp(TURN_MIN + TURN_GAIN * turn_left, TURN_MIN, TURN_MAX) + self._kick)
+            left, right = (0.0, w) if self._turn_dir > 0 else (w, 0.0)  # pivot on the inner wheel
             self._set_wheels(left, right)
-            self._log(now, i, x, y, th, err, "turn", left, right)
+            self._log(now, i, x, y, th, aim, "turn", left, right)
+            return True
+        if now < self._settle_until:           # just after a pivot: let the turn die out before driving
+            self._set_wheels(0.0, 0.0)
+            self._t_last = None
+            self._log(now, i, x, y, th, aim, "settle", 0.0, 0.0)
             return True
         base = self.speed if cap is None else min(self.speed, cap)
         if not self.loop and i == len(pts) - 1 and dist < SLOW_M:
             base = max(base * SLOW_SHARE, base * dist / SLOW_M)
-
-        # Pure pursuit: aim at a point a little ahead on the leg (previous waypoint -> this one).
-        llen = math.hypot(lx, ly)
-        if llen > 1e-6:
-            ux, uy = lx / llen, ly / llen
-            along = _clamp((x - px) * ux + (y - py) * uy, 0.0, llen)
-            ahead = min(llen, along + LOOKAHEAD_M)
-            ax, ay = px + ux * ahead, py + uy * ahead
-            if math.hypot(tx - x, ty - y) < LOOKAHEAD_M:  # close to the waypoint: aim at it
-                ax, ay = tx, ty
-            aim = _wrap(math.atan2(ay - y, ax - x) - th)
-        else:
-            aim = err
 
         # Drift correction: integrate the aiming error while moving and roughly on course.
         dt = 0.0 if self._t_last is None else _clamp(now - self._t_last, 0.0, 0.2)
         self._t_last = now
         self._drive_s += dt
         v_meas = abs(float(pose.get("v") or 0.0))
-        if v_meas > 0.03 and abs(aim) < TRIM_LEARN_RAD:
+        if v_meas > 0.03 and abs(aim) < TRIM_LEARN_RAD and abs(cross) < TRIM_LEARN_M:
             self._i = _clamp(self._i + TRIM_GAIN * aim * dt, -TRIM_MAX, TRIM_MAX)
 
         w_meas = float(pose.get("w") or 0.0)
@@ -396,6 +493,23 @@ class RouteFollower:
         self._log(now, i, x, y, th, aim, "drive", left, right)
         return True
 
+    @staticmethod
+    def _pursuit(x, y, th, px, py, tx, ty, err):
+        """Pure pursuit on the leg (px, py) -> (tx, ty): (heading error to a point LOOKAHEAD_M ahead
+        on the leg, > 0 to the left; distance from the line, m)."""
+        lx, ly = tx - px, ty - py
+        llen = math.hypot(lx, ly)
+        if llen <= 1e-6:
+            return err, 0.0
+        ux, uy = lx / llen, ly / llen
+        cross = (x - px) * uy - (y - py) * ux
+        along = _clamp((x - px) * ux + (y - py) * uy, 0.0, llen)
+        ahead = min(llen, along + LOOKAHEAD_M)
+        ax, ay = px + ux * ahead, py + uy * ahead
+        if math.hypot(tx - x, ty - y) < LOOKAHEAD_M:  # close to the waypoint: aim at it
+            ax, ay = tx, ty
+        return _wrap(math.atan2(ay - y, ax - x) - th), cross
+
     def _log(self, now, i, x, y, th, err, mode, left, right):
         self.trace.append([round(now - self._started, 2), i, round(x, 3), round(y, 3), round(th, 3),
                            round(err, 3), mode, round(left, 3), round(right, 3), round(self._i, 3)])
@@ -406,7 +520,7 @@ class RouteFollower:
             while self.step(run):
                 self._sleep(period)
         except Exception as exc:  # never leave the wheels turning
-            self._finish(run, "error", f"Stopped: {exc}")
+            self._finish(run, "error", f"Durdu: {exc}")
 
 
 class RouteStore:

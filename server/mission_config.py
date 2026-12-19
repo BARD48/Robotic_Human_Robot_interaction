@@ -16,7 +16,8 @@ SPECS = {
     "encounter_speed": (0.25, float, 0.15, 0.40),
     "safety_m": (0.15, float, 0.10, 0.40),
     # Detection & stop
-    "engage_m": (2.0, float, 0.5, 3.0),
+    "engage_m": (2.0, float, 1.5, 3.0),     # 12-19 evening: at least 1.5 (was 0.5), see encounter.ENGAGE_OVER_ID_M
+    "identify_m": (1.0, float, 0.5, 2.0),   # unrecognized face: approach slowly up to this close
     "min_stop_s": (1.5, float, 0.3, 4.0),
     "id_wait_s": (2.0, float, 1.0, 8.0),
     "enroll_wait_s": (3.5, float, 2.0, 10.0),
@@ -28,20 +29,32 @@ SPECS = {
     "approach_m": (0.20, float, 0.10, 0.50),
     "still_m": (0.10, float, 0.03, 0.30),
     # Analysis & labels: share of yields over the last `window` encounters
-    "min_encounters": (5, int, 1, 10),
+    "min_encounters": (3, int, 1, 10),
     "window": (5, int, 1, 10),
-    "good_min": (0.60, float, 0.10, 1.00),
-    "update_score_after_label": (False, bool, None, None),
+    "good_min": (0.50, float, 0.10, 1.00),
+    "update_score_after_label": (True, bool, None, None),
     # Good/Bad actions & LEDs
     "good_yield_wait_s": (5.0, float, 1.0, 15.0),
     "good_pass_if_waits": (True, bool, None, None),
     "bad_stop_s": (0.5, float, 0.0, 2.5),
+    "display_hold_s": (5.0, float, 0.0, 10.0),   # OLED: the good/bad animation goes on this long after an encounter
     "led_enabled": (True, bool, None, None),
     "red_flash_hz": (5.0, float, 1.0, 10.0),
     "blue_flash_hz": (3.0, float, 1.0, 10.0),
 }
 
 DEFAULTS = {k: v[0] for k, v in SPECS.items()}
+
+# A stored file older than this version gets these values once (user request 12-19: label after 3
+# encounters, good from an average of 0.5, scoring goes on after the label). The next save writes VERSION.
+# A callable gets the values and returns the changes (12-19 evening: a noticing distance of 1.5 m or
+# less (the plan had set 1.0; loading clamps it to the new 1.5 floor) goes up to 1.8 m, so a person is
+# seen in time to approach and recognize).
+VERSION = 3
+MIGRATE = {
+    2: {"min_encounters": 3, "good_min": 0.50, "update_score_after_label": True},
+    3: lambda v: {"engage_m": 1.8} if float(v.get("engage_m", 2.0)) <= 1.5 else {},
+}
 
 # Settings of the old +1 / +0.5 / 0 scoring. A stored file or a page still open from before may send them:
 # they are skipped, never an error.
@@ -111,6 +124,11 @@ class MissionConfig:
                         candidate[k] = _coerce_value(k, v)
                     except ValueError:
                         pass
+            version = data.get("version", 1) if isinstance(data.get("version", 1), int) else 1
+            for v in sorted(MIGRATE):
+                if version < v:
+                    m = MIGRATE[v]
+                    candidate.update(m(candidate) if callable(m) else m)
             self.values = candidate
             self.loaded_from_disk = True
         except (OSError, ValueError, TypeError):
@@ -151,7 +169,7 @@ class MissionConfig:
         fd, tmp = tempfile.mkstemp(dir=d, prefix=".mission-cfg-")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(
-                {"values": self.values, "saved": time.strftime("%Y-%m-%dT%H:%M:%S")},
+                {"values": self.values, "version": VERSION, "saved": time.strftime("%Y-%m-%dT%H:%M:%S")},
                 f,
                 indent=2,
                 sort_keys=True,

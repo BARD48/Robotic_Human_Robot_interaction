@@ -48,7 +48,12 @@ for bad in (True, "x", float("nan"), -1, 11):
 
 # ---- labels: two classes once there are enough encounters ----
 check("no scores -> new", yp.classify([]) == ("new", None))
-check("4 of 5 needed -> new", yp.classify([1, 1, 1, 1])[0] == "new")
+check("3 needed: 2 encounters -> new", yp.classify([1, 1])[0] == "new")
+check("defaults since 12-19: label after 3, good from average 0.5", yp.MIN_ENCOUNTERS == 3 and yp.GOOD_MIN == 0.5)
+check("2 of 3 yields (0.67) -> yielder", yp.classify([1, 0, 1])[0] == "yielder")
+check("1 of 3 yields (0.33) -> non_yielder", yp.classify([0, 1, 0])[0] == "non_yielder")
+check("2 of 4 yields (0.50) -> yielder (0.5 and above is good)", yp.classify([1, 0, 0, 1])[0] == "yielder")
+check("old rule still possible: 5 needed, 4 -> new", yp.classify([1, 1, 1, 1], 5)[0] == "new")
 check("3 of 5 yields -> yielder", yp.classify([1, 0, 1, 0, 1])[0] == "yielder")
 check("2 of 5 yields -> non_yielder", yp.classify([1, 0, 1, 0, 0])[0] == "non_yielder")
 check("0 of 5 -> non_yielder, 5 of 5 -> yielder",
@@ -81,12 +86,28 @@ with open(cpath, "w", encoding="utf-8") as f:
     json.dump({"values": {"score_hesitate": 0.5, "hesitate_min_s": 0.9, "bad_max": 0.4, "close_m": 0.8,
                           "good_min": 0.8, "wait_detect_s": 2.5}}, f)
 cfg = mc.MissionConfig(cpath)
-check("old config file loads (good_min, wait_detect_s kept)",
-      cfg.get("good_min") == 0.8 and cfg.get("wait_detect_s") == 2.5, cfg.all())
+check("old config file (no version) moves to the 12-19 rule once: 3 encounters, 0.5, scoring after label",
+      cfg.get("min_encounters") == 3 and cfg.get("good_min") == 0.5 and cfg.get("update_score_after_label") is True,
+      cfg.all())
+check("... other stored settings kept (wait_detect_s)", cfg.get("wait_detect_s") == 2.5, cfg.all())
 check("no hesitation keys in the settings",
       not any(k in cfg.all() for k in ("score_hesitate", "hesitate_min_s", "bad_max", "close_m", "score_yield")))
 out = cfg.update({"score_hesitate": 0.5, "bad_max": 0.3, "good_min": 0.6})
 check("update ignores retired keys", out["good_min"] == 0.6 and "score_hesitate" not in out)
+with open(cpath, encoding="utf-8") as f:
+    saved = json.load(f)
+check("a save writes the config version", saved.get("version") == mc.VERSION, saved.get("version"))
+check("a versioned file keeps its own good_min (no second migration)", mc.MissionConfig(cpath).get("good_min") == 0.6)
+for stored, want in ((1.0, 1.8), (2.4, 2.4)):
+    with open(cpath, "w", encoding="utf-8") as f:
+        json.dump({"values": {"engage_m": stored, "good_min": 0.6}, "version": 2}, f)
+    got = mc.MissionConfig(cpath)
+    check(f"12-19 evening: a version-2 file noticing at {stored} m now notices at {want} m (good_min kept)",
+          got.get("engage_m") == want and got.get("good_min") == 0.6, got.all())
+with open(cpath, "w", encoding="utf-8") as f:
+    json.dump({"values": {"engage_m": 1.6}, "version": mc.VERSION}, f)
+check("a current file keeps its own noticing distance", mc.MissionConfig(cpath).get("engage_m") == 1.6)
+check("noticing distance cannot be set under 1.5 m", mc.MissionConfig(cpath).update({"engage_m": 1.0})["engage_m"] == 1.5)
 try:
     cfg.update({"no_such_key": 1})
     check("update still refuses unknown keys", False)

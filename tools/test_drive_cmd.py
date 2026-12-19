@@ -230,6 +230,56 @@ g._on_enc("left", msg(110))
 g.set_wheels(0.35, 0.0)
 check("guard: never while a drive command is in force", g._guard_step(time.monotonic() + 0.05) is None)
 
+
+
+class FakeRoute:
+    """The parts of route_follow.RouteFollower that drive_cmd uses."""
+
+    def __init__(self, state):
+        self.state = state
+        self.calls = []
+
+    def active(self):
+        return self.state in ("running", "paused", "waiting")
+
+    def state_now(self):
+        return self.state
+
+    def pause(self, message="Paused.", stop_wheels=True):
+        self.calls.append(("pause", stop_wheels))
+        self.state = "paused"
+
+    def stop(self, message=""):
+        self.calls.append(("stop",))
+        self.state = "stopped"
+
+
+def takeover(state, left, right, why=None):
+    t = FakeState()
+    t.route = FakeRoute(state)
+    t.drive_cmd(left, right, why=why)
+    return t.route, t.applied
+
+
+rt, ap = takeover("running", 0.3, 0.3)
+check("takeover: a drive key while the route drives pauses it, and the key drives",
+      rt.state == "paused" and rt.calls == [("pause", False)] and ap == [(0.3, 0.3)], str((rt.calls, ap)))
+rt, ap = takeover("waiting", 0.0, 0.3)
+check("takeover: a drive key while it waits for a person pauses it too", rt.state == "paused", str(rt.calls))
+rt, ap = takeover("paused", 0.3, -0.3)
+check("takeover: while paused the keys just drive, the plan stays", rt.calls == [] and ap == [(0.3, -0.3)], str(rt.calls))
+rt, ap = takeover("paused", 0.0, 0.0)
+check("takeover: a key released while paused keeps the plan", rt.calls == [] and rt.state == "paused", str(rt.calls))
+rt, ap = takeover("paused", 0.0, 0.0, why="st")
+check("takeover: STOP while paused ends the route", rt.state == "stopped", str(rt.calls))
+rt, ap = takeover("running", 0.0, 0.0, why="st")
+check("takeover: STOP while it drives ends the route and stops the wheels",
+      rt.state == "stopped" and ap == [(0.0, 0.0)], str((rt.calls, ap)))
+rt, ap = takeover("running", 0.0, 0.0)
+check("takeover: a stop while it drives ends the route", rt.state == "stopped", str(rt.calls))
+rt, ap = takeover("done", 0.3, 0.3)
+check("takeover: no route running, nothing to pause", rt.calls == [] and ap == [(0.3, 0.3)], str(rt.calls))
+
 print("local latency med/p95 ms: kept-alive %.2f/%.2f, new connection each %.2f/%.2f" % (bench(True) + bench(False)))
 print("FAILS:", fails)
 server.shutdown()

@@ -6,7 +6,12 @@ The route follower asks gate() on every control step while it drives. gate() ans
   ("slow", msg)   drive, at most encounter_speed (the follower's obstacle stop still applies)
   ("pause", msg)  give up: the follower pauses the run (an encounter that never ends)
 
-  idle --person ahead, closer than engage_m--> stop (always; recognize or wait for auto-enroll)
+  idle --face ahead, closer than engage_m, not recognized yet, farther than identify_m--> approach:
+          ("slow", msg), no encounter yet: a face is too small to recognize from afar (~1.2 m on this
+          camera), so the robot drives on slowly until it is recognized or within identify_m. Not for a
+          person walking in (face growing, robot travel taken out): that one is met at once, as before
+  idle --recognized person ahead closer than engage_m, or anyone closer than identify_m--> stop
+          (always; recognize or wait for auto-enroll)
   stop --non_yielder (bad)-->  go          red LED flash + drive on without yielding
   stop --yielder (good)----->  yield_good  blue LED flash + hold to yield (pass if person waits long)
   stop --new (< 5 encounters)->  observe   one of two outcomes, nothing in between:
@@ -34,7 +39,12 @@ from motion_est import (
 )
 from yield_policy import SCORE_CLEAR, SCORE_NONE
 
-ENGAGE_M = 2.0          # a person closer than this, ahead, starts an encounter
+ENGAGE_M = 2.0          # a person closer than this, ahead, starts an encounter (a recognized one at once)
+IDENTIFY_M = 1.0        # a face not recognized yet: drive on slowly up to this close, then stop there
+ENGAGE_OVER_ID_M = 0.5  # a face is always noticed at least this much farther than identify_m. 12-19
+                        # evening the plan had set engage_m 1.0 = identify_m: the robot noticed a person
+                        # only at 1 m and stopped at once, with no approach to recognize them
+APPROACH_LABEL = "KİŞİ GÖRÜLDÜ · TANIMAK İÇİN YAKLAŞIYOR"
 PATH_BAND = (0.2, 0.8)  # "ahead": face centre within this share of the image width
 FACE_FRESH_S = 1.0      # faces older than this are not looked at
 MIN_STOP_S = 1.5        # default stop duration before deciding (good / observe)
@@ -134,6 +144,9 @@ class EncounterManager:
         self.demo = None
         self._pre = deque(maxlen=12)    # (t_det, log size, size, travel) of the face ahead before an encounter
         self._pre_t = None
+        self._appr_t = None             # approaching a face to recognize it: since when (None: not)
+        self._appr_seen = 0.0           # ... the face was last seen then
+        self._appr_d = None             # ... at about this distance
 
     def _cfg(self, key, default):
         if self.config is None:
@@ -630,8 +643,22 @@ class EncounterManager:
     def _name(self):
         return (self.cur["code"] if self.cur else None) or "Biri"
 
+    def _approach_end(self):
+        """Idle and nobody to approach (any more): drive as usual."""
+        if self._appr_t is not None:
+            self._appr_t, self._appr_d = None, None
+            self.message = ""
+        return DRIVE
+
+    def _approaching(self, now):
+        return self.state == "idle" and self._appr_t is not None and now - self._appr_seen < LOST_S
+
     def _drop_if_stale(self, now):
         """Run stopped mid-encounter: forget it, turn LEDs off, nothing is scored."""
+        if self._appr_t is not None and self.last_gate is not None and now - self.last_gate > STALE_S:
+            self._appr_t, self._appr_d = None, None   # the run stopped while approaching
+            if self.state == "idle":
+                self.message = ""
         if self.state != "idle" and self.last_gate is not None and now - self.last_gate > STALE_S:
             if self.cur is not None:
                 self.last_view = self._view(self.cur, now, done=True, cancelled=True)
@@ -656,24 +683,41 @@ class EncounterManager:
             tof = self._get_tof()
             travel = self._get_travel() or 0.0
 
-            engage_m = float(self._cfg("engage_m", ENGAGE_M))
+            engage_m = max(float(self._cfg("engage_m", ENGAGE_M)),
+                           float(self._cfg("identify_m", IDENTIFY_M)) + ENGAGE_OVER_ID_M)
             safety_m = float(self._cfg("safety_m", SAFETY_M))
             approach_m = float(self._cfg("approach_m", APPROACH_M))
             still_m = float(self._cfg("still_m", STILL_M))
             score_yield, score_no_yield = SCORE_CLEAR, SCORE_NONE
-            update_after = bool(self._cfg("update_score_after_label", False))
+            update_after = bool(self._cfg("update_score_after_label", True))
 
             if self.state == "idle":
                 if face is not None and t_det is not None and (self._pre_t is None or t_det > self._pre_t + 1e-4):
                     self._pre_t = t_det
                     sz = RANGER.size(face)
                     self._pre.append((t_det, math.log(max(sz, 1e-3)), sz, travel))
+                approaching = self._appr_t is not None and now - self._appr_seen < LOST_S
                 if turning or face is None or now < self.cool_any:
-                    return DRIVE
+                    if approaching and not turning and now >= self.cool_any:
+                        # a missed detection or two: keep the slow approach instead of speeding up
+                        return ("slow", self.message)
+                    return self._approach_end()
                 d = self._face_dist(face)
                 code = face.get("id")
                 if d > engage_m or now < self.cool.get(code or "", 0.0):
-                    return DRIVE
+                    return self._approach_end()
+                identify_m = min(engage_m, float(self._cfg("identify_m", IDENTIFY_M)))
+                if not code and d > identify_m and not self._walking_in_before(t_det, travel):
+                    # not recognized yet and too far to recognize: come closer slowly, do not stop here.
+                    # Someone walking in is met at once instead (stop now: they get REACT_S, as before)
+                    if not approaching:
+                        self._appr_t = now
+                        self._emit("approach", "info", "Kişi görüldü — tanımak için yaklaşıyor",
+                                   f"Yaklaşık {d:.1f} m önde; yüz bu uzaklıktan tanınamıyor. Robot yavaşlayıp "
+                                   f"{identify_m:.1f} m'ye kadar yaklaşacak, tanıyınca duracak.")
+                    self._appr_seen, self._appr_d = now, round(d, 2)
+                    return ("slow", self._say(f"Kişi {d:.1f} m önde: tanımak için yavaşça yaklaşıyor."))
+                self._appr_t = None
                 tof_init = [(now, tof)] if (tof is not None and tof < TOF_NEAR_M) else []
                 # one face sample per detection (~4 Hz), at the time it was made; the gate runs at 20 Hz
                 self.cur = {
@@ -940,8 +984,9 @@ class EncounterManager:
                 good_wait_s = float(self._cfg("good_yield_wait_s", GOOD_YIELD_WAIT_S))
                 good_pass = bool(self._cfg("good_pass_if_waits", True))
                 if now - c["seen"] > CLEAR_S and (tof is None or tof > TOF_CLEAR_M):
-                    score = score_yield if update_after else None
-                    self._finish(now, score, "passed after blue yield")
+                    # passed while the robot yielded: as offered (+1), unless they came into the safety distance
+                    score = (score_no_yield if c["safety"] else score_yield) if update_after else None
+                    self._finish(now, score, "passed after blue yield" + (" (too close)" if c["safety"] else ""))
                     return DRIVE
                 if good_pass and (now - c["t_good"] >= good_wait_s):
                     self._set_led("off")
@@ -1373,12 +1418,16 @@ class EncounterManager:
     def brief(self):
         with self.lock:
             self._drop_if_stale(self._clock())
+            now = self._clock()
+            appr = self._approaching(now)
             return {
                 "enabled": self.book.enabled,
                 "state": self.state,
-                "phase_label": PHASE_LABELS.get(self.state, self.state),
+                "approach": appr,
+                "phase_label": APPROACH_LABEL if appr else PHASE_LABELS.get(self.state, self.state),
                 "person": self.cur["code"] if self.cur else None,
-                "distance_m": round(self._recent_d(self._clock()) or self.cur["d0"], 2) if self.cur else None,
+                "distance_m": (round(self._recent_d(now) or self.cur["d0"], 2) if self.cur
+                               else (self._appr_d if appr else None)),
                 "led_signal": self._led_mode,
                 "message": self.message,
                 "n": self.n,
