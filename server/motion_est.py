@@ -12,6 +12,7 @@ into "approaching" / "moving away" that never happened (and hides real slow step
 
 import math
 import threading
+import time
 from collections import deque
 
 # distance ~ FACE_A / face box height (share of the image height) + FACE_B. Measured on chicken 2026-12-09.
@@ -243,33 +244,6 @@ def observe_thresholds(approach_m, still_m, d_ref, fused=True, tof=False):
     return max(approach_m, APPROACH_SIGMAS * s), max(still_m, STILL_SIGMAS * s)
 
 
-def still_time(face_pts, tof_pts, t0, now, fused=True, step=0.1, window=1.0):
-    """Seconds the person stood (did not walk closer) from t0 on, before the first walking towards the robot.
-    Uses the same robust slope as the live view, on windows centred on each moment."""
-    face_pts = [(t, d) for t, d in face_pts if t0 - 1e-9 <= t <= now + 1e-9]
-    tof_pts = [(t, d) for t, d in tof_pts if t0 - 1e-9 <= t <= now + 1e-9]
-    start = _median([d for t, d in face_pts if t <= t0 + 0.5])
-    t = t0
-    while t <= now + 1e-9:
-        e = estimate(face_pts, tof_pts, now=t, window=window, centre=True, fused=fused)
-        if e["kind"] == "approach":
-            # walking is seen a little late: follow the fitted line back to where the person stood
-            onset = t
-            if start is not None and e["v"] and e["v"] > 0 and e["src"] == "face":
-                onset = e["t"] - (start - e["d"]) / e["v"]
-            return max(0.0, min(t, onset) - t0)
-        t += step
-    # no clear walking in the slope (few faces, e.g. already beside the robot): a clear drop in distance
-    if start is not None:
-        a_eff, _ = observe_thresholds(0.0, 0.0, start, fused=fused)
-        pts = sorted(face_pts)
-        for i, (t, _) in enumerate(pts):
-            m = _median([d for tt, d in pts[: i + 1] if tt >= t - CUR_SPAN_S])
-            if m is not None and start - m >= a_eff:
-                return max(0.0, t - CUR_SPAN_S / 2 - t0)
-    return max(0.0, now - t0)
-
-
 class LiveLabel:
     """Live label with hysteresis: a new label is shown only after it held HOLD_S."""
 
@@ -301,3 +275,59 @@ class LiveLabel:
         elif now - self.cand_t >= HOLD_S:
             self.kind, self.cand, self.cand_t = kind, None, None
         return self.kind
+
+
+TOF_MAX_AGE_S = 1.0      # no usable ToF message this long: the last reading is not used any more
+TOF_MAX_RANGE_M = 1.2    # the sensor's range when the message does not say (VL53L0X, default mode)
+
+
+class FrontTof:
+    """The front ToF's latest reading and its age. get() -> metres, or None when nothing is in range (the
+    sensor then sends a value at or beyond its max_range, ~8.19 m), the last message is older than
+    max_age_s, or the sensor never spoke. Before 12-20 the server kept the last reading below 5 m for
+    ever: an obstacle that left the sensor's range stayed "in front" and the robot waited for good."""
+
+    def __init__(self, clock=time.monotonic, max_age_s=TOF_MAX_AGE_S):
+        self._clock = clock
+        self._max_age = float(max_age_s)
+        self._lock = threading.Lock()
+        self._d = None      # metres; None: the last message said "nothing in range"
+        self._t = None      # when the last usable message came (None: never)
+
+    def update(self, rng, min_range=None, max_range=None, now=None):
+        """One sensor_msgs/Range message: its range, min_range and max_range."""
+        try:
+            v = float(rng)
+        except (TypeError, ValueError):
+            return
+        if v != v:                       # NaN: not a reading
+            return
+        try:
+            hi = float(max_range)
+        except (TypeError, ValueError):
+            hi = TOF_MAX_RANGE_M
+        if not (math.isfinite(hi) and 0.3 <= hi <= 5.0):
+            hi = TOF_MAX_RANGE_M
+        if v == float("-inf"):
+            v = 0.0                      # REP 117: closer than the sensor can measure
+        elif v <= 0.0:
+            return                       # 0 or negative: a failed measurement (the last one ages out)
+        now = self._clock() if now is None else now
+        with self._lock:
+            self._t = now
+            self._d = v if v < hi else None
+
+    def get(self, now=None):
+        now = self._clock() if now is None else now
+        with self._lock:
+            if self._t is None or now - self._t > self._max_age:
+                return None
+            return self._d
+
+    def state(self, now=None):
+        """"ok" (something in range), "clear" (fresh, nothing in range) or "none" (no fresh message)."""
+        now = self._clock() if now is None else now
+        with self._lock:
+            if self._t is None or now - self._t > self._max_age:
+                return "none"
+            return "clear" if self._d is None else "ok"

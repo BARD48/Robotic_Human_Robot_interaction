@@ -24,11 +24,9 @@ import time
 WINDOW = 5
 MIN_ENCOUNTERS = 3       # 12-19 (user): a label after 3 encounters, not 5
 GOOD_MIN = 0.5           # average score needed for "good" (0.5 and above); below it is "bad"
-YIELDER_MIN = GOOD_MIN
 
 SCORE_CLEAR = 1.0        # yielded
 SCORE_NONE = 0.0         # did not yield
-SCORES = (SCORE_CLEAR, SCORE_NONE)
 LABELS = {"yielder": "good", "non_yielder": "bad"}
 
 

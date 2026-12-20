@@ -131,12 +131,19 @@ while :; do
   sleep 3
 done"
     probe_host=127.0.0.1; [ "$TELEOP_BIND" != "0.0.0.0" ] && probe_host="$TELEOP_BIND"
-    for _ in $(seq 1 60); do
-      python3 -c "import urllib.request as u; u.build_opener(u.ProxyHandler({})).open('http://${probe_host}:${TELEOP_PORT}/system', timeout=2)" 2>/dev/null && break
+    # Bash TCP connect, no python start-up per try: the server binds its port right before serve_forever(),
+    # so an accepted connect means /system answers. 70 x 2 s keeps the old ~140 s give-up time.
+    teleop_up=0; t0=$SECONDS
+    for _ in $(seq 1 70); do
+      timeout 2 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$probe_host" "$TELEOP_PORT" 2>/dev/null && { teleop_up=1; break; }
       sleep 2
     done
     ips="$(ip -4 -o addr show 2>/dev/null | awk '$2 != "lo" && $2 != "docker0" {sub("/.*", "", $4); printf "http://%s:'"${TELEOP_PORT}"'  ", $4}')"
-    say "teleop ready: ${ips}"
+    if [ "$teleop_up" = "1" ]; then
+      say "teleop ready: ${ips}"
+    else
+      say "teleop NOT ready after $((SECONDS - t0)) s (restart loop keeps trying, see /tmp/duckie_teleop.log): ${ips}"
+    fi
   fi
 fi
 

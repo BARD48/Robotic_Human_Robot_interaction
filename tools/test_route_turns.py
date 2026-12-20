@@ -123,7 +123,7 @@ check("loop runs may last 4 hours", rf.MAX_LOOP_RUN_S >= 4 * 3600, rf.MAX_LOOP_R
 
 
 # ---- the same follower on a floor model fitted to the 12-19 evening robot trace ----
-def drive_real(seed, seconds=120, L=1.3, delay_steps=1, lag=0.04, pivot_r=0.06, bias=0.03, pts=None):
+def drive_real(seed, seconds=120, L=1.3, delay_steps=1, lag=0.04, pivot_r=0.06, bias=0.03, pts=None, on_trim=None):
     """Fitted to the 12-19 evening trace: pivot at 0.62 ~ 1 rad/s with stick-slip, 2-5 degrees on after
     the stop, a U-turn moves the robot 0.10-0.14 m to its left (pivot_r = half of it); driving 0.3 ~
     0.165 m/s and steering weak: ~1 rad/s per unit of command difference, never above 0.55 rad/s.
@@ -164,7 +164,7 @@ def drive_real(seed, seconds=120, L=1.3, delay_steps=1, lag=0.04, pivot_r=0.06, 
         cmd[0] = cmd[1] = 0.0
 
     f = rf.RouteFollower(lambda: dict(hist[0], ok=True, theta=hist[0]["th"]), reset, set_wheels, stop, lambda: None,
-                         lambda: True, clock=lambda: clock[0], sleep=lambda s: None)
+                         lambda: True, clock=lambda: clock[0], sleep=lambda s: None, on_trim=on_trim)
     run = f.start(pts or [[0.0, L], [0.0, 0.0]], 0.3, background=False, loop=True)
     dt = 1.0 / rf.RATE_HZ
     pivots = cw = 0
@@ -176,9 +176,9 @@ def drive_real(seed, seconds=120, L=1.3, delay_steps=1, lag=0.04, pivot_r=0.06, 
             pivots += 1
             cw += f._turn_dir < 0
         was = f._turning
-        if pts is None and not f._turning and 0.05 < pose["y"] < L - 0.05 and f.laps >= 1:
-            line_x = f._side if f.index == 0 else -f._side   # up: right of the line is +x; down: -x
-            offs.append(abs(pose["x"] - line_x))
+        along = pose["y"] if f.index == 0 else L - pose["y"]
+        if pts is None and not f._turning and 0.45 < along < L - rf.END_RAMP_M and f.laps >= 1:
+            offs.append(abs(pose["x"]))   # 12-20 pm: both legs on the drawn line (after the merge, before the ramp)
         physics(dt)
         clock[0] = round(clock[0] + dt, 6)
     return f.status(), pivots, cw, offs, f
@@ -194,11 +194,11 @@ for name, kw in (("U-turn moves it 10 cm", dict(pivot_r=0.05)), ("12 cm", dict(p
     check(f"fitted floor, {name}: one pivot per U-turn", st["state"] == "running" and laps >= 4
           and pivots <= 2 * laps + 2, (st["state"], laps, pivots))
     check(f"fitted floor, {name}: never pivots right on the weak left wheel", cw == 0, cw)
-    check(f"fitted floor, {name}: stays on its line after the turns (mean < 1.5 cm, 90% < 3 cm)",
-          mean < 0.015 and p90 < 0.03, (round(mean * 100, 1), round(p90 * 100, 1)))
+    check(f"fitted floor, {name}: there and back on the drawn line, mid-leg (mean < 2 cm, 90% < 3 cm)",
+          mean < 0.02 and p90 < 0.03, (round(mean * 100, 1), round(p90 * 100, 1)))
 
 st, pivots, cw, offs, f = drive_real(1)
-check("corridor legs run half a pivot's shift either side of the drawn line", abs(f._side - rf.PIVOT_SHIFT_M / 2) < 1e-9,
+check("corridor: a leg's end moves half a pivot's shift right of the drawn line", abs(f._side - rf.PIVOT_SHIFT_M / 2) < 1e-9,
       f._side)
 check("U-turn routes only: a square loop keeps to its drawn lines",
       rf._u_turns_only([[0, 1], [1, 1], [1, 0], [0, 0]], True) is False
@@ -206,6 +206,68 @@ check("U-turn routes only: a square loop keeps to its drawn lines",
 st, pivots, cw, offs, f = drive_real(1, pts=[[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]], seconds=60)
 check("square loop: no side shift, still drives", f._side == 0.0 and st["state"] == "running" and st["laps"] >= 1,
       (f._side, st["state"], st["laps"]))
+
+
+# ---- 12-20: wait for the heading to stand after a pivot, no learning right after, loops keep the trim ----
+def follower_on(pose, **kw):
+    clock = [0.0]
+    f = rf.RouteFollower(lambda: dict(pose), lambda: None, lambda left, right: None, lambda: None, lambda: None,
+                         lambda: True, clock=lambda: clock[0], sleep=lambda s: None, **kw)
+    return f, clock
+
+
+def settle_modes(moving_steps):
+    """Just after a pivot the heading still moves 1 degree a step for moving_steps steps. -> [(t, mode)]"""
+    pose = {"ok": True, "x": 0.0, "y": 0.0, "theta": math.pi / 2 - math.radians(moving_steps), "v": 0.0, "w": 0.0}
+    f, clock = follower_on(pose)
+    run = f.start([[0.0, 1.0]], 0.3, background=False)
+    f._settle_until, f._settle_max = rf.TURN_SETTLE_S, rf.TURN_SETTLE_MAX_S
+    f._settle_th, f._settle_n = pose["theta"], 0
+    out = []
+    for k in range(14):
+        clock[0] = round(k * 0.05, 6)
+        if k <= moving_steps:
+            pose["theta"] = math.pi / 2 - math.radians(moving_steps - k)
+            pose["w"] = math.radians(1) / 0.05 if k < moving_steps else 0.0
+        f.step(run)
+        out.append((clock[0], f.trace[-1][6]))
+    return out
+
+
+m = settle_modes(6)
+first_drive = next(t for t, mode in m if mode == "drive")
+check("after a pivot: waits while the heading still moves, drives two still steps later",
+      all(mode == "settle" for t, mode in m if t < 0.35) and abs(first_drive - 0.40) < 1e-6, m[:10])
+m = settle_modes(20)
+first_drive = next(t for t, mode in m if mode == "drive")
+check("... but never longer than TURN_SETTLE_MAX_S", abs(first_drive - rf.TURN_SETTLE_MAX_S) < 1e-6, first_drive)
+m = settle_modes(0)
+first_drive = next(t for t, mode in m if mode == "drive")
+check("... and a heading that stands drives after TURN_SETTLE_S as before", first_drive <= rf.TURN_SETTLE_S + 0.05 + 1e-6,
+      first_drive)
+
+pose = {"ok": True, "x": 0.0, "y": 0.0, "theta": math.pi / 2 - math.radians(3), "v": 0.16, "w": 0.0}
+f, clock = follower_on(pose)
+run = f.start([[0.0, 2.0]], 0.3, background=False)
+seen = {}
+for k in range(21):
+    clock[0] = round(k * 0.05, 6)
+    f.step(run)
+    seen[clock[0]] = f._i
+check("no drift learning in the first TRIM_HOLDOFF_S of driving, learning after",
+      seen[0.55] == 0.0 and seen[1.0] > 0.0, (seen[0.55], seen[1.0]))
+
+kept = []
+st, pivots, cw, offs, f = drive_real(1, bias=0.06, on_trim=kept.append, seconds=60)
+laps_kept = len(kept)
+f.stop()
+check("corridor (endless loop): the drift correction is written during the loop and kept at STOP (12-20 robot: 0.0)",
+      laps_kept >= 1 and f.trim > 0.02 and abs(kept[-1] - f.trim) <= rf.TRIM_SAVE_STEP + 1e-9,
+      (laps_kept, kept[-3:], f.trim))
+kept = []
+st, pivots, cw, offs, f = drive_real(1, bias=0.06, on_trim=kept.append, seconds=0.6)
+f.stop()
+check("... a run with under 1 s of driving keeps nothing", kept == [] and f.trim == 0.0, (kept, f.trim))
 
 
 def face_at(d, ident=None, cx=0.5):
@@ -280,7 +342,8 @@ check("plan noticing distance 1.0 = identify 1.0 (12-19 evening): the face is st
 start_d, acts, m = approach_run(2.6, ident_below=1.15)
 check("standing person, recognizable only within 1.15 m: robot slows instead of stopping at 2 m",
       "slow" in acts and "hold" not in acts, sorted(set(acts)))
-check("... and the encounter starts once recognized (about 1.1 m)", start_d is not None and 0.95 <= start_d <= 1.2, start_d)
+check("... and the encounter starts at the stopping distance (identify_m), not as soon as recognized",
+      start_d is not None and en.IDENTIFY_M - 0.1 <= start_d <= en.IDENTIFY_M + 0.02, start_d)
 check("approach told on the page", any(e["kind"] == "approach" for e in m.events), [e["kind"] for e in m.events])
 
 start_d, acts, m = approach_run(2.6)
@@ -288,25 +351,46 @@ check("never recognized: the robot comes up to identify_m, then stops there",
       start_d is not None and en.IDENTIFY_M - 0.1 <= start_d <= en.IDENTIFY_M + 0.02, start_d)
 
 start_d, acts, m = approach_run(2.6, ident_always="P")
-check("recognized from afar: stops at the noticing distance as before (no approach)",
-      start_d is not None and start_d >= 1.8 and "slow" not in acts, (start_d, sorted(set(acts))))
+check("recognized from afar (12-20): also approached slowly up to the stopping distance, not stopped at 2 m",
+      "slow" in acts and start_d is not None and en.IDENTIFY_M - 0.1 <= start_d <= en.IDENTIFY_M + 0.02,
+      (start_d, sorted(set(acts))))
+
+start_d, acts, m = approach_with(_Cfg(engage_m=1.5, identify_m=0.7), 2.6, ident_always="P")
+check("robot's settings (notice 1.5 m, stop 0.7 m): a known person is met at about 0.7 m, not 1.5 m",
+      "slow" in acts and start_d is not None and 0.6 <= start_d <= 0.72, (start_d, sorted(set(acts))))
 
 start_d, acts, m = approach_run(3.2, walk_v=0.8)
-check("unknown person walking in: met at once, not approached to identify_m",
+check("unknown person walking in: the robot stops early (they keep walking while it stops), not at identify_m",
       start_d is not None and start_d > en.IDENTIFY_M + 0.3, start_d)
 
 w = World()
 m = manager(w, "approach-brief-")
-w.faces, w.face_t = [face_at(1.7)], 0.0
-m.gate(now=0.0)
+for t in (0.0, 0.25):   # two detections confirm the approach (one could be a false face)
+    w.t = t
+    w.faces, w.face_t = [face_at(1.7)], t
+    m.gate(now=t)
 b = m.brief()
 check("brief: approach flag, label and distance", b["approach"] and b["phase_label"] == en.APPROACH_LABEL
       and b["distance_m"] is not None and b["state"] == "idle", (b["approach"], b["phase_label"], b["distance_m"]))
-w.faces, w.face_t, w.t = [], 0.3, 0.3
-check("a missed detection keeps the slow approach", m.gate(now=0.3)[0] == "slow")
-w.t = 2.5
-w.face_t = 2.5
-check("face gone for good: drive again, approach over", m.gate(now=2.5)[0] == "drive" and not m.brief()["approach"])
+w.faces, w.face_t, w.t = [], 0.5, 0.5
+check("a missed detection keeps the slow approach", m.gate(now=0.5)[0] == "slow")
+def gate_until(t_end):   # the gate keeps running (a gap over STALE_S is a pause: the approach is on again after it)
+    act = None
+    while w.t < t_end - 1e-9:
+        w.t = round(w.t + 0.05, 6)
+        w.face_t = w.t
+        act = m.gate(now=w.t)[0]
+    return act
+
+
+# 12-20 night: a noticed person whose face is lost is taken to be where the last box put them (1.7 m; nothing
+# says they left, the robot does not move here): the approach goes on for the time the rest of the way to the
+# stopping distance may take, (1.7 - IDENTIFY_M) / APPR_EST_V_MIN + APPR_EST_SLACK_S after the last box (0.25 s)
+t_est = 0.25 + (1.7 - en.IDENTIFY_M) / en.APPR_EST_V_MIN + en.APPR_EST_SLACK_S
+check("face lost, nothing says the person left: still the slow approach 3 s later",
+      gate_until(3.0) == "slow" and m.brief()["approach"])
+check("face gone for good (that time + APPR_LOST_S over): drive again, approach over",
+      gate_until(t_est + en.APPR_LOST_S + 0.3) == "drive" and not m.brief()["approach"], round(t_est, 2))
 
 print()
 print(f"{sum(RESULTS)} PASS / {len(RESULTS) - sum(RESULTS)} FAIL")

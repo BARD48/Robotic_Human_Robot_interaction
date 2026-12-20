@@ -3,6 +3,7 @@
 
 import collections
 import csv
+import gzip
 import http.server
 import io
 import json
@@ -99,14 +100,16 @@ HEALTH_URL = os.environ.get("HEALTH_URL", "http://127.0.0.1:8085/")
 SYSTEM_CACHE_S = 2.0
 
 HTML_PAGE = r"""<!DOCTYPE html>
-<html lang="en">
+<html lang="tr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0d10">
 <meta name="color-scheme" content="dark">
 <title>Duckiebot Teleop</title>
+<script>try { if (localStorage.getItem('uiLang') === 'en') { document.documentElement.classList.add('i18n-wait'); setTimeout(function () { document.documentElement.classList.remove('i18n-wait'); }, 3000); } } catch (e) {}</script>
 <style>
+  .i18n-wait body { visibility: hidden; }
   /* ===== Design tokens: dark robotics console. Every colour, size and radius the page and its canvases use.
      The canvases read --muted, --border, --border-strong, --text, --accent, --ok, --danger, --bg,
      --screen-text and --on-bright from here (getComputedStyle). Fonts: system stack only, the robot's
@@ -1065,6 +1068,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></symbol>
   <symbol id="i-headset" viewBox="0 0 24 24"><path d="M3 14v-2a9 9 0 0 1 18 0v2"/><rect x="2" y="14" width="5" height="7" rx="1.5"/><rect x="17" y="14" width="5" height="7" rx="1.5"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/></symbol>
 </svg>
 
 <div class="app">
@@ -1199,7 +1203,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
                   <div class="mission-group-title" id="mPlanStopTitle">2 · Robot nerede dönsün</div>
                   <div class="slider-pair">
                     <div class="slider-row" id="mPlanDistRow">
-                      <label for="mPlanDist"><span id="mPlanDistName">Dönüş noktası (başlangıçtan)</span><strong id="mPlanDistLabel">1.5 m</strong></label>
+                      <label for="mPlanDist"><span id="mPlanDistName">Gidiş mesafesi (dönüş noktası)</span><strong id="mPlanDistLabel">1.5 m</strong></label>
                       <input type="range" id="mPlanDist" min="0.3" max="5.0" step="0.1" value="1.5">
                     </div>
                     <div class="slider-row">
@@ -1214,13 +1218,19 @@ HTML_PAGE = r"""<!DOCTYPE html>
                     <button class="btn" id="btn-m-hri" aria-pressed="false">İnsan Tespiti</button>
                   </div>
                   <div class="slider-pair">
-                    <div class="slider-row" id="mPlanPersonRow">
-                      <label for="mPlanPerson"><span>Kişinin duracağı yer (yaklaşık)</span><strong id="mPlanPersonLabel">1.5 m</strong></label>
-                      <input type="range" id="mPlanPerson" min="0.5" max="6.0" step="0.1" value="1.5">
+                    <div class="slider-row" id="mPlanStopRow">
+                      <label for="mPlanStop"><span>Kişiye durma mesafesi (yaklaşık)</span><strong id="mPlanStopLabel">1.0 m</strong></label>
+                      <input type="range" id="mPlanStop" min="0.5" max="2.0" step="0.1" value="1.0">
                     </div>
                     <div class="slider-row">
                       <label for="mPlanEngage"><span>Kişiyi fark etme mesafesi</span><strong id="mPlanEngageLabel">2.0 m</strong></label>
                       <input type="range" id="mPlanEngage" min="1.5" max="3.0" step="0.1" value="2.0">
+                    </div>
+                  </div>
+                  <div class="slider-pair">
+                    <div class="slider-row" id="mPlanPersonRow">
+                      <label for="mPlanPerson"><span>Kişinin yeri (yalnızca plan çizimi)</span><strong id="mPlanPersonLabel">1.5 m</strong></label>
+                      <input type="range" id="mPlanPerson" min="0.5" max="6.0" step="0.1" value="1.5">
                     </div>
                   </div>
                   <div class="hints" id="mPlanPersonHint">Kişinin yeri yalnızca plan içindir: robot kişiyi kamerayla bulur.</div>
@@ -1409,6 +1419,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
                 <div class="btn-row" id="mVoiceTestRow">
                   <button class="btn" data-voice="you_go">Lütfen, siz geçin</button>
                   <button class="btn" data-voice="i_go">Bekleyin, ben geçeceğim</button>
+                  <button class="btn" data-voice="thanks">Teşekkürler, yol verdiğiniz için</button>
                 </div>
               </div>
               <div class="hints" id="mTestMsg">Her adımı buradan tek tek deneyin. 4. adım dışındakiler tekerleri hareket ettirmez.</div>
@@ -1418,9 +1429,17 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </section>
 
       <section class="tab-panel" id="tab-settings" role="tabpanel" aria-labelledby="tabbtn-settings" hidden>
+        <div class="controls-card" id="langCard">
+          <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-globe"/></svg>Dil · Language</h2><span class="pill" id="langState" translate="no">Türkçe</span></div>
+          <div class="btn-row m-mode" id="langRow" role="group" aria-label="Arayüz dili">
+            <button class="btn" data-lang="tr" lang="tr" translate="no" aria-pressed="false">Türkçe<small>Turkish</small></button>
+            <button class="btn" data-lang="en" lang="en" translate="no" aria-pressed="false">English<small>İngilizce</small></button>
+          </div>
+          <div class="hints" id="langMsg">Sayfanın dili bu tarayıcıda hemen değişir; robottaki görev ayarlarını etkilemez. Telefon sesi de seçilen dilde konuşur.</div>
+        </div>
         <div class="controls-card" id="mSettingsCard">
           <div class="card-head"><h2 class="card-title"><svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg>Görev Ayarları</h2><span class="pill" id="mCfgState">Yükleniyor</span></div>
-          <div class="hints">Robotun görevde ve karşılaşmada nasıl davrandığı. Değişen kutular sarı çerçevelenir; <b>Ayarları Kaydet</b> ile robota yazılır ve hemen geçerli olur. Dönüş noktası, hız ve fark etme mesafesi Görev sekmesindeki plandan da ayarlanır.</div>
+          <div class="hints">Robotun görevde ve karşılaşmada nasıl davrandığı. Değişen kutular sarı çerçevelenir; <b>Ayarları Kaydet</b> ile robota yazılır ve hemen geçerli olur. Gidiş mesafesi, hız, kişiye durma mesafesi ve fark etme mesafesi Görev sekmesindeki plandan da ayarlanır.</div>
         </div>
         <div class="cfg-groups" id="mCfgForm"></div>
         <div class="controls-card cfg-actions">
@@ -1697,6 +1716,165 @@ HTML_PAGE = r"""<!DOCTYPE html>
 </div>
 
 <script>
+// ---- Interface language (Ayarlar -> Dil). The page is written in Turkish. With English chosen, every visible
+// Turkish text (the page's own, the texts built below and the robot's messages) is swapped for the English in
+// server/ui_lang_en.py, as it appears: whole text, then templates, then piece by piece. T() is for text that
+// never reaches the page as text (confirm boxes, canvas). Changing the language reloads the page.
+const UI_EN = /*__UI_LANG_EN__*/null;
+let LANG = 'tr';
+try { if (UI_EN && localStorage.getItem('uiLang') === 'en') LANG = 'en'; } catch (_) {}
+document.documentElement.lang = LANG;
+const I18N_ATTRS = ['title', 'aria-label', 'placeholder', 'alt'];
+const I18N_SKIP = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'script', 'style']);
+const I18N_WORD = /[A-Za-zÇĞİÖŞÜçğıöşüÂâÎîÛû]+/g;
+const i18nKeep = new Set(UI_EN ? UI_EN.keep : []);
+const i18nMiss = new Set();        // Turkish texts with no English (read by the QA run)
+const i18nCache = new Map();
+const i18nDone = new WeakMap();    // text node -> the English written into it
+const i18nAttrDone = new WeakMap(); // element -> {attribute: the English written into it}
+const I18N_TR = /[çğıöşüÇĞİÖŞÜ]/;
+// Templates: {0} text that must be Turkish we know (or not Turkish at all), {@0} a name (a code, a route name:
+// English if we know it, else as it is; short, with no sentence in it), {#0} a number. Most literal text first,
+// so the most specific wins.
+const i18nTpl = (UI_EN ? UI_EN.tpl : []).map(([tr, en]) => {
+  const parts = tr.split(/\{([#@]?\d)\}/);
+  let rx = '^', lit = '', litLen = 0;
+  const slots = [];
+  parts.forEach((p, i) => {
+    if (i % 2) {
+      slots.push({ k: Number(p.replace(/[#@]/, '')), name: p[0] === '@' });
+      rx += p[0] === '#' ? '([-+]?\\d+(?:[.,]\\d+)?)' : p[0] === '@' ? '((?:(?!\\. )[^:;!?]){1,48}?)' : '(.+?)';
+      return;
+    }
+    rx += p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    litLen += p.length;
+    if (p.trim().length > lit.length) lit = p.trim();
+  });
+  return { rx: new RegExp(rx + '$', 's'), slots, en, lit, litLen };
+}).sort((a, b) => b.litLen - a.litLen);
+// Words only the Turkish side has: a text with one of them (or a Turkish letter) and no English is a miss.
+const i18nTrWords = new Set();
+if (UI_EN && LANG === 'en') {
+  const enWords = new Set();
+  for (const e of Object.values(UI_EN.exact).concat(UI_EN.tpl.map((t) => t[1]))) for (const w of e.match(I18N_WORD) || []) enWords.add(w);
+  for (const t of Object.keys(UI_EN.exact).concat(UI_EN.tpl.map((t) => t[0]))) for (const w of t.match(I18N_WORD) || []) if (w.length > 2 && !enWords.has(w)) i18nTrWords.add(w);
+}
+function i18nIsTr(s) { return I18N_TR.test(s) || (s.match(I18N_WORD) || []).some((w) => i18nTrWords.has(w)); }
+// "A. B · C → D" -> ['A.', ' ', 'B', ' · ', 'C', ' → ', 'D']: pieces at even places, separators between.
+// "2. noktaya" is an ordinal, not a sentence end.
+function i18nPieces(s) {
+  const out = [], re = /([.!?])((?:\s+[→·—])?\s+)|(\s+[·—→]\s+)/g;
+  let last = 0, m;
+  while ((m = re.exec(s))) {
+    if (m[3]) { out.push(s.slice(last, m.index), m[3]); last = m.index + m[3].length; continue; }
+    if (m[1] === '.' && /(^|\s)\d{1,2}$/.test(s.slice(last, m.index))) continue;
+    out.push(s.slice(last, m.index + 1), m[2]);
+    last = m.index + 1 + m[2].length;
+  }
+  out.push(s.slice(last));
+  return out;
+}
+// English for one Turkish text, or null. whole: do not cut it up. Only the top level (depth 0) may give a
+// part-English answer; deeper down a text is English all through or null.
+function i18nOne(s, depth, whole) {
+  if (Object.prototype.hasOwnProperty.call(UI_EN.exact, s)) return UI_EN.exact[s];
+  const words = s.match(I18N_WORD);
+  if (!words || words.every((w) => i18nKeep.has(w))) return s;
+  if (depth > 5) return null;
+  const num = /^(\d+\.?\s+)(\S[\s\S]*)$/.exec(s);            // "3 Kimlik", "1. İnsan tespit edildi"
+  if (num) { const e = i18nOne(num[2], depth + 1, whole); if (e !== null) return num[1] + e; }
+  for (const t of i18nTpl) {
+    if (t.lit && !s.includes(t.lit)) continue;
+    const m = t.rx.exec(s);
+    if (!m) continue;
+    const args = [];
+    let ok = true;
+    t.slots.forEach(({ k, name }, i) => {
+      const g = m[i + 1], e = i18nOne(g, depth + 1, false);
+      if (e !== null) args[k] = e;
+      else if (name || !i18nIsTr(g)) args[k] = g;
+      else ok = false;
+    });
+    if (ok) return t.en.replace(/\{[#@]?(\d)\}/g, (_, k) => args[Number(k)]);
+  }
+  if (s.length > 1 && s.endsWith('.') && !s.endsWith('..')) {
+    const e = i18nOne(s.slice(0, -1), depth + 1, true);
+    if (e !== null && e !== s.slice(0, -1)) return e + '.';
+  }
+  if (whole) return null;
+  for (let c = s.indexOf(': '); c > 0; c = s.indexOf(': ', c + 1)) {   // "Title: detail"
+    const a = i18nOne(s.slice(0, c), depth + 1, true);
+    if (a === null) continue;
+    const b = i18nOne(s.slice(c + 2), depth + 1, false);
+    if (b !== null) return a + ': ' + b;
+  }
+  const bits = i18nPieces(s);
+  if (bits.length < 3) return null;
+  let hit = false;
+  const lost = [];
+  const out = bits.map((b, i) => {
+    if (i % 2 || !b) return b;
+    const e = i18nOne(b, depth + 1, false);
+    if (e === null) { if (i18nIsTr(b)) lost.push(b); return b; }
+    hit = true;
+    return e;
+  });
+  if (lost.length && depth > 0) return null;
+  for (const b of lost) i18nMiss.add(b);
+  return hit ? out.join('') : null;
+}
+function i18nText(s) {             // English for a text as it stands (outer spaces kept), or null to leave it
+  if (typeof s !== 'string' || !/[A-Za-zÇĞİÖŞÜçğıöşü]{2}/.test(s)) return null;
+  const core = s.replace(/\s+/g, ' ').trim();
+  let en = i18nCache.get(core);
+  if (en === undefined) {
+    en = i18nOne(core, 0, false);
+    if (en === null && i18nIsTr(core)) i18nMiss.add(core);
+    if (i18nCache.size > 3000) i18nCache.clear();
+    i18nCache.set(core, en);
+  }
+  if (en === null || en === core) return null;
+  return (/^\s/.test(s) ? ' ' : '') + en + (/\s$/.test(s) ? ' ' : '');
+}
+function T(s) {                    // for text that is not put on the page as text
+  if (LANG !== 'en') return s;
+  const e = i18nText(s);
+  return e === null ? s : e;
+}
+function i18nAttr(el, a) {
+  const v = el.getAttribute(a);
+  const done = i18nAttrDone.get(el) || {};
+  if (v === null || done[a] === v || (el.closest && el.closest('[translate="no"]'))) return;
+  const e = i18nText(v);
+  if (e !== null) { done[a] = e; i18nAttrDone.set(el, done); el.setAttribute(a, e); }
+}
+function i18nNode(n) {
+  if (n.nodeType === 3) {
+    const p = n.parentNode;
+    if (!p || I18N_SKIP.has(p.nodeName) || i18nDone.get(n) === n.data) return;
+    if (p.closest && p.closest('[translate="no"]')) return;
+    const e = i18nText(n.data);
+    if (e !== null) { n.data = e; i18nDone.set(n, e); }
+  } else if (n.nodeType === 1) {
+    if (I18N_SKIP.has(n.nodeName) || n.getAttribute('translate') === 'no') return;
+    for (const a of I18N_ATTRS) if (n.hasAttribute(a)) i18nAttr(n, a);
+    for (let c = n.firstChild; c; c = c.nextSibling) i18nNode(c);
+  }
+}
+if (LANG === 'en') {
+  i18nNode(document.body);
+  document.title = T(document.title);
+  new MutationObserver((recs) => {
+    for (const r of recs) {
+      if (r.type === 'characterData') i18nNode(r.target);
+      else if (r.type === 'attributes') { if (!(r.target.closest && r.target.closest('[translate="no"]'))) i18nAttr(r.target, r.attributeName); }
+      else for (const n of r.addedNodes) i18nNode(n);
+    }
+  }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: I18N_ATTRS });
+  window.__i18nMiss = i18nMiss;
+}
+document.documentElement.classList.remove('i18n-wait');
+
 const activeDirs = new Set();  // directions driven now: the held keys and on-screen buttons together
 const heldKeys = new Set();    // drive keys held down (e.code), so W and ArrowUp are released one by one
 const heldPads = new Set();    // directions held on the on-screen buttons
@@ -2114,7 +2292,7 @@ function drawFaces(faces) {
     ctx.lineWidth = f.id ? 3 : 2;
     ctx.strokeStyle = color;
     ctx.strokeRect(x, y, w, h);
-    const label = f.id ? f.id + ' ' + Math.round(f.sim * 100) + '%' : 'Bilinmeyen';
+    const label = f.id ? f.id + ' ' + Math.round(f.sim * 100) + '%' : T('Bilinmeyen');
     const tw = ctx.measureText(label).width + 10, th = 18;
     const ty = y - th >= 0 ? y - th : y + h;  // above the box, or below it at the top edge
     ctx.fillStyle = color;
@@ -2694,6 +2872,7 @@ function renderRun(st) {
   if (st && prev && (prev.state !== st.state || prev.message !== st.message) && st.message) {
     showRouteMsg(st.message, st.state === 'error');
   }
+  if (st && prev && prev.state !== 'done' && st.state === 'done' && st.experiment_done && voiceOn) voicePlay('end');
   if (prev && RUN_STATES.includes(prev.state) && !routeActive()) mapDrag = null;
   updateRouteUi();
 }
@@ -2998,7 +3177,7 @@ async function saveRoute() {
 }
 async function deleteRoute(name) {
   releaseKeys();  // a drive key released while the dialog is open would never reach the page
-  if (!confirm(name + ' kayıtlı rotası silinsin mi?')) return;
+  if (!confirm(T(name + ' kayıtlı rotası silinsin mi?'))) return;
   try {
     const res = await routePost('/route/delete', { name });
     if (!res.ok) { showSavedMsg(res.error || 'Silinemedi.', true); return; }
@@ -3015,14 +3194,14 @@ routeName.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveRoute(
 // [key, name, kind, min, max, step, unit, what it does]. walk_loop is not here: every start says loop itself.
 const CFG_GROUPS = [
   ['Gidiş', 'i-path', 'Robotun görevde nasıl yürüdüğü.', [
-    ['walk_distance_m', 'Dönüş noktası', 'number', 0.3, 5.0, 0.1, 'm', "İleri-Geri'de robotun başlangıçtan gidip döndüğü mesafe."],
+    ['walk_distance_m', 'Gidiş mesafesi', 'number', 0.3, 5.0, 0.1, 'm', "İleri-Geri'de robotun başlangıçtan gidip döndüğü mesafe. Yolunda fark ettiği bir kişi varsa dönmeden önce ona doğru en çok 1 m daha ilerler."],
     ['walk_speed', 'Gidiş hızı', 'number', 0.15, 0.50, 0.05, '', 'Normal yürüyüş hızı. Yüksek hız, kişiyi tanımak için daha az zaman demek.'],
     ['encounter_speed', 'Karşılaşmada geçiş hızı', 'number', 0.15, 0.40, 0.05, '', 'Robot bir kişinin yanından geçerken kullandığı yavaş hız.'],
     ['safety_m', 'Engel durma mesafesi', 'number', 0.10, 0.40, 0.01, 'm', 'Öndeki mesafe sensörü (ToF) bundan yakın bir engel görürse robot hemen durur.'],
   ]],
-  ['Kişiyi fark etme ve durma', 'i-scan', 'Robot yolunda bir yüz görünce tanıdığı kişide durur; tanımadığına tanıyabileceği kadar yaklaşıp durur, gerekirse kaydeder.', [
-    ['engage_m', 'Fark etme mesafesi', 'number', 1.5, 3.0, 0.1, 'm', 'Yolunda bundan yakın bir yüz görünce robot fark eder: tanıdığı kişide durur, tanımadığına yaklaşır. Her zaman tanıma mesafesinden en az 0.5 m fazladır.'],
-    ['identify_m', 'Tanıma mesafesi', 'number', 0.5, 2.0, 0.1, 'm', "Tanınmayan bir yüze robot bu mesafeye kadar yavaşça yaklaşır, sonra durur. Yüz tanıma bu kamerada yaklaşık 1.2 m'den yakında çalışır. Fark etme mesafesi her zaman bundan en az 0.5 m fazladır."],
+  ['Kişiyi fark etme ve durma', 'i-scan', 'Robot yolunda bir yüz görünce yavaşlar, kişiye durma mesafesine kadar yaklaşıp durur; tanımadığı kişiyi gerekirse kaydeder.', [
+    ['engage_m', 'Fark etme mesafesi', 'number', 1.5, 3.0, 0.1, 'm', 'Yolunda bundan yakın bir yüz görünce robot fark eder, yavaşlar ve durma mesafesine kadar yaklaşır. Her zaman durma mesafesinden en az 0.5 m fazladır.'],
+    ['identify_m', 'Kişiye durma mesafesi', 'number', 0.5, 2.0, 0.1, 'm', "Robot fark ettiği kişiye, tanısın ya da tanımasın, bu mesafeye kadar yavaşça yaklaşır, sonra durur. Kişi robota doğru yürüyorsa daha erken durur (kişi durana kadar yaklaşır). Ön mesafe sensörü kişiyi görüyorsa mesafe ondan ölçülür. Yüz tanıma bu kamerada yaklaşık 1.2 m'den yakında çalışır. Fark etme mesafesi her zaman bundan en az 0.5 m fazladır."],
     ['min_stop_s', 'En kısa duruş', 'number', 0.3, 4.0, 0.1, 's', 'Karşılaşma başlayınca robot en az bu kadar durur.'],
     ['id_wait_s', 'Tanıma için bekleme', 'number', 1.0, 8.0, 0.5, 's', 'Kişiyi kayıtlı yüzlerle eşleştirmek için en fazla bu kadar bekler.'],
     ['auto_enroll', 'Tanınmayan kişiyi kaydet', 'bool', null, null, null, '', 'Açıksa, tanınmayan yüz yeni bir katılımcı olarak otomatik kaydedilir.'],
@@ -3036,15 +3215,18 @@ const CFG_GROUPS = [
     ['still_m', 'Yerinde durma toleransı', 'number', 0.03, 0.30, 0.01, 'm', "Bu kadarlık kıpırdama hâlâ 'yerinde duruyor' sayılır."],
   ]],
   ['İyi / Kötü insan kararı', 'i-users', 'Her kişinin son karşılaşmalarına bakılarak İyi ya da Kötü etiketi verilir; o zamana kadar Yeni kalır.', [
+    ['experiment_laps', 'Deney turu', 'int', 0, 20, 1, 'tur', 'İleri-geri görevi bu kadar tur atar, sonra "Deney bitti" der ve durur. 0: durmadan devam eder.'],
+    ['detect_laps', 'Yalnız tespit turu', 'int', 0, 20, 1, 'tur', 'İlk bu kadar turda robot herkesi gözler ve puanlar; sonraki turlarda etikete göre davranır (İyi: mavi selektörle yol verir, Kötü: kırmızı selektörle geçer).'],
     ['min_encounters', 'Etiket için gereken karşılaşma', 'int', 1, 10, 1, 'adet', 'Kişi bu kadar karşılaşmadan önce Yeni kalır.'],
     ['window', 'Bakılan son karşılaşma', 'int', 1, 10, 1, 'adet', 'Ortalama bu kadar son karşılaşmadan alınır.'],
     ['good_min', 'İyi insan için ortalama puan', 'number', 0.10, 1.00, 0.05, '', "Ortalaması bu ve üstü olan İyi, altı Kötü sayılır. 0.50: 3 karşılaşmanın 2'si ya da 4'ün 2'si."],
     ['update_score_after_label', 'Etiketten sonra da puanla', 'bool', null, null, null, '', 'Açıksa kişi etiket aldıktan sonra da puanlanır; ortalama değişirse etiketi de değişir.'],
+    ['observe_after_label', 'Etiketten sonra da gözle', 'bool', null, null, null, '', 'Açıksa etiketli kişide de robot durur ve yeni kişideki gibi yol verip vermediğini gözler. Kapalıysa İyi insana mavi selektörle yol verir, Kötü insanın yanından kırmızı selektörle geçer.'],
   ]],
   ['Tepki ve LED selektör', 'i-bulb', 'İyi insana mavi selektörle yol verilir, Kötü insanın yanından kırmızı selektörle geçilir; sonra robot ekranındaki animasyon bir süre daha sürer.', [
     ['good_yield_wait_s', 'İyi insana bekleme', 'number', 1.0, 15.0, 0.5, 's', 'Robot İyi insana yol verirken bu kadar bekler.'],
     ['good_pass_if_waits', 'İyi insan geçmezse robot geçsin', 'bool', null, null, null, '', 'Açıksa bekleme dolduğunda kişi hâlâ geçmediyse robot yavaşça geçer.'],
-    ['bad_stop_s', 'Kötü insanda kısa duruş', 'number', 0.0, 2.5, 0.1, 's', 'Kötü insanın yanından geçmeden önce bu kadar durur (0: hiç durmaz).'],
+    ['bad_stop_s', 'Kötü insanda kısa duruş', 'number', 0.0, 8.0, 0.1, 's', 'Kötü insanın yanından geçmeden önce durur: en az "En kısa duruş" kadar, bu değer daha uzunsa bu kadar.'],
     ['led_enabled', 'Robottaki LED selektör', 'bool', null, null, null, '', "Kapalıysa robotun LED'leri yanmaz; yalnızca sayfadaki önizleme yanar."],
     ['red_flash_hz', 'Kırmızı yanıp sönme hızı', 'number', 1.0, 10.0, 0.5, 'Hz', 'Kırmızı selektörün saniyede yanıp sönme sayısı.'],
     ['blue_flash_hz', 'Mavi yanıp sönme hızı', 'number', 1.0, 10.0, 0.5, 'Hz', 'Mavi selektörün saniyede yanıp sönme sayısı.'],
@@ -3608,7 +3790,7 @@ function showMissionToast(ev) {
   mToasts.appendChild(t);
   const maxToasts = window.matchMedia('(max-width: 640px)').matches ? 2 : (opOpen ? 3 : 4);
   while (mToasts.children.length > maxToasts) mToasts.firstElementChild.remove();
-  setTimeout(() => t.remove(), (ev.kind === 'detect' || ev.kind === 'pause') ? 9000 : 6000);
+  setTimeout(() => t.remove(), (ev.kind === 'detect' || ev.kind === 'pause' || ev.kind === 'done') ? 9000 : 6000);
   if (ev.kind === 'detect' && navigator.vibrate) { try { navigator.vibrate(200); } catch (_) {} }
 }
 function handleMissionEvents(h) {
@@ -3906,7 +4088,7 @@ function drawProbeChart(p) {
     g.beginPath(); g.moveTo(X(r.mission_at_s), pad.t); g.lineTo(X(r.mission_at_s), hgt - pad.b); g.stroke();
     g.setLineDash([]);
     g.fillStyle = cMuted;
-    g.fillText('görev kararı', Math.min(X(r.mission_at_s) + 4, w - 80), pad.t + 10);
+    g.fillText(T('görev kararı'), Math.min(X(r.mission_at_s) + 4, w - 80), pad.t + 10);
   }
   const pts = (p.series || []).filter((x) => x[0] >= 0);
   if (pts.length > 1) {
@@ -3917,7 +4099,7 @@ function drawProbeChart(p) {
     g.stroke();
   } else {
     g.fillStyle = cMuted;
-    g.fillText(p.phase === 'idle' ? 'Test başlayınca kişinin uzaklığı burada çizilir.' : 'Yüz bekleniyor...', pad.l + 8, hgt / 2);
+    g.fillText(T(p.phase === 'idle' ? 'Test başlayınca kişinin uzaklığı burada çizilir.' : 'Yüz bekleniyor...'), pad.l + 8, hgt / 2);
   }
 }
 
@@ -4033,6 +4215,8 @@ const mPlanDist = document.getElementById('mPlanDist');
 const mPlanSpeed = document.getElementById('mPlanSpeed');
 const mPlanEngage = document.getElementById('mPlanEngage');
 const mPlanPerson = document.getElementById('mPlanPerson');
+const mPlanStop = document.getElementById('mPlanStop');
+const PLAN_EXTEND_M = 1.0;  // route_follow.EXTEND_MAX_M
 const mPlanSaved = document.getElementById('mPlanSaved');
 const mPlanSvg = document.getElementById('mPlanSvg');
 const btnMPlanStart = document.getElementById('btn-m-plan-start');
@@ -4046,6 +4230,7 @@ try {
 } catch (_) {}
 
 function planNum(el) { return Number(el.value); }
+function planEngageFloor() { return Math.max(1.5, Math.round((planNum(mPlanStop) + 0.5) * 10) / 10); }
 function planSavedRoute() { return planRoutes.find((r) => r.name === mPlanSaved.value) || null; }
 function pathLength(pts) {
   let d = Math.hypot(pts[0][0], pts[0][1]);  // the robot starts at the origin
@@ -4053,10 +4238,11 @@ function pathLength(pts) {
   return d;
 }
 function fillPlanFromConfig(cfg) {
-  mPlanEngage.min = String(engageFloor());  // the slider never shows less than the robot uses
   if (planDirty || !cfg) { drawPlan(); return; }
   if (cfg.walk_distance_m !== undefined) mPlanDist.value = String(cfg.walk_distance_m);
   if (cfg.walk_speed !== undefined) mPlanSpeed.value = String(cfg.walk_speed);
+  if (cfg.identify_m !== undefined) mPlanStop.value = String(cfg.identify_m);
+  mPlanEngage.min = String(planEngageFloor());  // before the value: a range input clamps it to its old min
   if (cfg.engage_m !== undefined) mPlanEngage.value = String(cfg.engage_m);
   drawPlan();
 }
@@ -4112,6 +4298,11 @@ function svgEl(tag, attrs, text) {
 // The note under it says the same in words, and says when the plan cannot work.
 function drawPlan() {
   if (!mPlanSvg) return;
+  const floor = planEngageFloor();  // the noticing distance follows the plan's stop distance live
+  mPlanEngage.min = String(floor);
+  if (planNum(mPlanEngage) < floor) mPlanEngage.value = String(floor);
+  const I = planNum(mPlanStop);
+  document.getElementById('mPlanStopLabel').textContent = I.toFixed(1) + ' m';
   const W = planNum(mPlanDist), E = planNum(mPlanEngage), P = planNum(mPlanPerson), sp = planNum(mPlanSpeed);
   document.getElementById('mPlanDistLabel').textContent = W.toFixed(1) + ' m';
   document.getElementById('mPlanSpeedLabel').textContent = sp.toFixed(2);
@@ -4177,8 +4368,20 @@ function drawPlan() {
       kids.push(svgEl('line', { class: 'pm-person', x1: X(P), y1: 55, x2: X(P), y2: axisY }));
       kids.push(svgEl('text', { class: 'pm-person-label', x: X(P), y: 126, 'text-anchor': X(P) > w - 50 ? 'end' : (X(P) < 50 ? 'start' : 'middle') }, 'kişi ' + P.toFixed(1) + ' m'));
     }
+    if (planKind === 'corridor' && planHri && P - E <= W) {
+      // where the robot stops for the person: past the turn point when needed, at most PLAN_EXTEND_M
+      const stopAt = Math.min(P - I, W + PLAN_EXTEND_M);
+      if (stopAt > 0) {
+        if (stopAt > W + 0.05) kids.push(svgEl('line', { class: 'pm-back', x1: X(W), y1: axisY - 10, x2: X(stopAt), y2: axisY - 10 }));
+        kids.push(svgEl('line', { class: 'pm-person', x1: X(stopAt), y1: axisY - 7, x2: X(stopAt), y2: axisY + 7 }));
+      }
+    }
 
-    const go = 'Robot 0 ile ' + W.toFixed(1) + " m arasında STOP'a basılana kadar gidip gelir.";
+    const expLaps = Math.round(cfgNum('experiment_laps', 5)), detLaps = Math.round(cfgNum('detect_laps', 3));
+    const go = expLaps > 0
+      ? 'Robot 0 ile ' + W.toFixed(1) + ' m arasında ' + expLaps + ' tur gidip gelir: ilk ' + detLaps
+        + ' turda gözler, sonra etikete göre davranır; sonunda "Deney bitti" der.'
+      : 'Robot 0 ile ' + W.toFixed(1) + " m arasında STOP'a basılana kadar gidip gelir.";
     if (!planHri) {
       title = 'İnsan tespiti kapalı';
       text = go + ' Kimseyi beklemez; yalnızca önünde ' + cfgNum('safety_m', 0.15).toFixed(2) + ' m içinde bir engel olursa durur.';
@@ -4195,6 +4398,16 @@ function drawPlan() {
       level = 'warn';
       title = 'Dönüş noktası kişinin ötesinde';
       text = go + ' Yaklaşık ' + (P - E).toFixed(1) + ' m gidince kişiyi fark eder, ' + meetText() + '. Karşılaşmadan sonra robot kişinin olduğu yerden geçer: kişi yoldan çekilmeli.';
+    } else if (P - I > W + PLAN_EXTEND_M + 0.05) {
+      const X2 = PLAN_EXTEND_M;
+      level = 'warn';
+      title = 'Robot durma mesafesine kadar yaklaşamıyor';
+      text = go + ' Yaklaşık ' + (P - E).toFixed(1) + ' m gidince kişiyi fark eder, dönüş noktasını en çok ' + X2.toFixed(1) + ' m geçip kişiye yaklaşık ' + (P - W - X2).toFixed(1) + ' m kala durur, sonra döner. Gidiş mesafesini artırın ya da kişiyi yaklaştırın.';
+      planFixTo = Math.min(5, Math.max(0.3, Math.round((P - I) * 10) / 10));
+    } else if (P - I > W + 0.05) {
+      level = 'good';
+      title = 'Plan hazır';
+      text = go + ' Yaklaşık ' + (P - E).toFixed(1) + ' m gidince kişiyi fark eder, dönüş noktasını ' + (P - I - W).toFixed(1) + ' m geçip ' + meetText() + '; yol verip vermediğine bakar, sonra döner.';
     } else {
       level = 'good';
       title = 'Plan hazır';
@@ -4210,16 +4423,15 @@ function drawPlan() {
   btnMPlanFix.hidden = planFixTo === null;
   if (planFixTo !== null) btnMPlanFix.textContent = 'Dönüş noktasını ' + planFixTo.toFixed(1) + ' m yap';
 }
-// what the robot does once it notices a face: a recognized person at once, anyone else once close enough
+// what the robot does once it notices a face: comes up slowly to the stopping distance, recognized or not (12-20)
 function meetText() {
-  return 'tanıdığı kişide hemen durur, tanımadığına ' + Math.min(planNum(mPlanEngage), cfgNum('identify_m', 1.0)).toFixed(1)
-    + " m'ye kadar yavaşça yaklaşıp durur";
+  return 'kişiye ' + planNum(mPlanStop).toFixed(1) + " m'ye kadar yavaşça yaklaşıp durur";
 }
 
 for (const b of document.querySelectorAll('#mPlanRoute [data-plan]')) {
   b.addEventListener('click', () => setPlanKind(b.dataset.plan));
 }
-for (const el of [mPlanDist, mPlanSpeed, mPlanEngage]) {
+for (const el of [mPlanDist, mPlanSpeed, mPlanEngage, mPlanStop]) {
   el.addEventListener('input', () => { planDirty = true; drawPlan(); });
 }
 mPlanPerson.addEventListener('input', () => {
@@ -4240,7 +4452,7 @@ window.addEventListener('resize', () => { if (currentTab === 'mission') drawPlan
 
 async function startPlan(msgEl) {
   msgEl = msgEl || mMsg;
-  const W = planNum(mPlanDist), sp = planNum(mPlanSpeed), E = planNum(mPlanEngage);
+  const W = planNum(mPlanDist), sp = planNum(mPlanSpeed), E = planNum(mPlanEngage), I = planNum(mPlanStop);
   const saved = planKind === 'saved' ? planSavedRoute() : null;
   if (planKind === 'saved' && !saved) { msgEl.textContent = 'Önce Görev sekmesinde kayıtlı bir rota seçin.'; msgEl.classList.add('err'); return; }
   if (btnMPlanStart.disabled) return;
@@ -4248,10 +4460,10 @@ async function startPlan(msgEl) {
   updatePlanStart();
   try {
     // the plan's numbers become the mission settings, so the Ayarlar tab and the next run agree
-    const cfg = await missionPost('/mission/config', { walk_distance_m: W, walk_speed: sp, engage_m: E }, msgEl, 'Plan kaydedilemedi');
+    const cfg = await missionPost('/mission/config', { walk_distance_m: W, walk_speed: sp, engage_m: E, identify_m: I }, msgEl, 'Plan kaydedilemedi');
     if (!cfg) return;
     planDirty = false;
-    for (const [k, v] of [['walk_distance_m', W], ['walk_speed', sp], ['engage_m', E]]) {
+    for (const [k, v] of [['walk_distance_m', W], ['walk_speed', sp], ['engage_m', E], ['identify_m', I]]) {
       const inp = document.getElementById('cfg-' + k);
       if (inp) inp.value = cfgFmt(inp, v);
     }
@@ -4309,13 +4521,13 @@ async function missionResetPerson(code) {
 }
 async function missionDeletePerson(code) {
   stopNow();
-  if (!confirm(code + ' silinsin mi? Yüz ve puan geçmişi kaldırılır.')) return;
+  if (!confirm(T(code + ' silinsin mi? Yüz ve puan geçmişi kaldırılır.'))) return;
   const res = await missionPost('/faces/delete', { code }, mPeopleMsg, 'Silinemedi');
   if (res) { await loadMission(); loadGallery(); mPeopleMsg.textContent = code + ' silindi.'; }
 }
 document.getElementById('btn-m-reset-all').addEventListener('click', async () => {
   stopNow();
-  if (!confirm('Tüm kişilerin karşılaşma puanları sıfırlansın mı?')) return;
+  if (!confirm(T('Tüm kişilerin karşılaşma puanları sıfırlansın mı?'))) return;
   const res = await missionPost('/hri/reset', {}, mPeopleMsg, 'Sıfırlanamadı');
   if (res) { await loadMission(); mPeopleMsg.textContent = 'Tüm puanlar sıfırlandı.'; }
 });
@@ -4390,9 +4602,11 @@ document.getElementById('btn-m-cfg-reset').addEventListener('click', async () =>
 // Phones play sound only after a tap. The page asks for it (the "Sesi Aç" banner; any first tap counts
 // too) and plays the clips as media elements: an iPhone's silent switch mutes Web Audio but not media,
 // and audioSession 'playback' (iOS 17+) keeps Web Audio playing too. The clip plays once each time the
-// robot starts to yield or to go.
-const VOICE_FOR = { yield_good: 'you_go', let_pass: 'you_go', pass: 'i_go', go: 'i_go' };
-const VOICE_NAMES = ['you_go', 'i_go'];
+// robot starts to yield or to go. 'pass' is the robot going because the person stopped and let it (only ever
+// an unlabelled or a good person; a bad one gets 'go'): then it thanks them (12-20, user's request).
+const VOICE_FOR = { yield_good: 'you_go', let_pass: 'you_go', pass: 'thanks', go: 'i_go' };
+const VOICE_NAMES = ['you_go', 'i_go', 'thanks', 'end'];
+const voiceUrl = (n) => '/sound/' + n + (LANG === 'en' ? '_en' : '') + '.mp3';
 let voiceOn = true, voiceLast = null, voiceSeen = false, voiceCtx = null, voiceSrc = null;
 let voiceReady = false, voiceLater = false;   // a tap allowed sound on this page / banner put off
 const voiceEl = {}, voiceBless = {}, voiceBuf = {};
@@ -4421,7 +4635,7 @@ function voiceChime() {
 function voiceUnlock(chime) {
   voiceSession();
   for (const n of VOICE_NAMES) {
-    if (!voiceEl[n]) { const a = new Audio('/sound/' + n + '.mp3'); a.preload = 'auto'; voiceEl[n] = a; }
+    if (!voiceEl[n]) { const a = new Audio(voiceUrl(n)); a.preload = 'auto'; voiceEl[n] = a; }
     if (!voiceBless[n]) {
       // started and stopped inside the tap: the phone then lets this element play later on its own
       const a = voiceEl[n];
@@ -4450,7 +4664,7 @@ function voiceUnlock(chime) {
 function voiceLoad(name) {
   if (!voiceCtx) return Promise.resolve(null);
   if (!voiceBuf[name]) {
-    voiceBuf[name] = fetch('/sound/' + name + '.mp3')
+    voiceBuf[name] = fetch(voiceUrl(name))
       .then((r) => { if (!r.ok) throw new Error('no clip'); return r.arrayBuffer(); })
       .then((ab) => new Promise((ok, no) => voiceCtx.decodeAudioData(ab, ok, no)))  // the callback form: older Safari
       .catch(() => { delete voiceBuf[name]; return null; });
@@ -4461,7 +4675,7 @@ async function voicePlay(name) {
   voiceSession();
   for (const n of VOICE_NAMES) if (n !== name && voiceEl[n]) { try { voiceEl[n].pause(); } catch (_) {} }
   if (voiceSrc) { try { voiceSrc.stop(); } catch (_) {} voiceSrc = null; }
-  const a = voiceEl[name] || new Audio('/sound/' + name + '.mp3');
+  const a = voiceEl[name] || new Audio(voiceUrl(name));
   voiceEl[name] = a;
   try { await voiceBless[name]; } catch (_) {}
   try {
@@ -4554,7 +4768,7 @@ let auOpen = false;
 function planSummary() {
   if (planKind === 'saved') { const r = planSavedRoute(); return r ? 'kayıtlı rota ' + r.name : 'rota seçilmedi'; }
   return 'ileri-geri ' + planNum(mPlanDist).toFixed(1) + ' m, hız ' + planNum(mPlanSpeed).toFixed(2)
-    + (planHri ? ', insan tespiti açık' : ', insan tespiti kapalı');
+    + (planHri ? ', insan tespiti açık, durma ' + planNum(mPlanStop).toFixed(1) + ' m' : ', insan tespiti kapalı');
 }
 // [colour, word, title, text] for what the robot does now
 function autoView(s) {
@@ -4697,7 +4911,7 @@ document.getElementById('btn-au-stop').addEventListener('click', () => autoStop(
 document.getElementById('btn-au-exit').addEventListener('click', closeAuto);
 document.getElementById('btn-au-try').addEventListener('click', async () => {
   voiceUnlock();
-  const ok = await voicePlay(voiceLast === 'i_go' ? 'i_go' : 'you_go');
+  const ok = await voicePlay(VOICE_NAMES.includes(voiceLast) ? voiceLast : 'you_go');
   auMsg.textContent = ok ? 'Ses çalındı. Duyulmadıysa telefonun medya ses düzeyine bakın.' : "Ses çalınamadı: tarayıcı izin vermedi. Bu düğmeye bir kez daha dokunun.";
   auMsg.classList.toggle('err', !ok);
 });
@@ -4720,10 +4934,53 @@ loadGallery();
 statusLoop();
 pollSystem();
 setInterval(pollSystem, 2000);
+// Ayarlar -> Dil: saved in this browser; the page reloads in the new language (on the same tab).
+document.getElementById('langState').textContent = LANG === 'en' ? 'English' : 'Türkçe';
+for (const b of document.querySelectorAll('#langRow [data-lang]')) {
+  const on = b.dataset.lang === LANG;
+  b.classList.toggle('active', on);
+  b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  b.addEventListener('click', () => {
+    if (b.dataset.lang === LANG) return;
+    if (missionCfgDirty && !confirm(T('Kaydedilmemiş ayar değişiklikleri kaybolacak. Dil yine de değiştirilsin mi?'))) return;
+    try { localStorage.setItem('uiLang', b.dataset.lang); } catch (_) {}
+    location.reload();
+  });
+}
 </script>
 </body>
 </html>
 """
+
+# English for the page (Ayarlar -> Dil): the tables go into the page's script.
+import ui_lang_en  # noqa: E402
+HTML_PAGE = HTML_PAGE.replace("/*__UI_LANG_EN__*/null", ui_lang_en.page_json(), 1)
+
+# The page is final here. A gzip copy is made once (~85 KB instead of ~309 KB per page load) and
+# GET / sends it to browsers that accept gzip; any other client gets HTML_PAGE.encode() as before.
+# GzipFile(mtime=0) rather than gzip.compress(mtime=), which needs Python 3.8.
+_gz_buf = io.BytesIO()
+with gzip.GzipFile(fileobj=_gz_buf, mode="wb", compresslevel=6, mtime=0) as _gz_file:
+    _gz_file.write(HTML_PAGE.encode("utf-8"))
+HTML_PAGE_GZ = _gz_buf.getvalue()
+del _gz_buf, _gz_file
+
+
+def _accepts_gzip(accept_encoding):
+    """True if an Accept-Encoding header offers gzip with q > 0 ("identity", "gzip;q=0" -> False)."""
+    for part in (accept_encoding or "").split(","):
+        fields = part.split(";")
+        if fields[0].strip().lower() != "gzip":
+            continue
+        for param in fields[1:]:
+            name, _, value = param.partition("=")
+            if name.strip().lower() == "q":
+                try:
+                    return float(value) > 0
+                except ValueError:
+                    return False
+        return True
+    return False
 
 
 def _num(value, digits=1):
@@ -4902,8 +5159,11 @@ class TeleopState:
         self.cmd_left = 0.0
         self.cmd_right = 0.0
         self.exec_left = 0.0
+        self.exec_time = time.monotonic()   # last wheels_cmd_executed from the driver
         self.exec_right = 0.0
-        self.tof_m = None
+        sys.path.insert(0, HERE)
+        from motion_est import FrontTof
+        self.tof = FrontTof()  # front ToF: latest reading and its age (None: nothing in front)
         self.last_cmd_time = time.monotonic()
         self.cmd_lock = threading.Lock()  # drive commands from pages, applied one at a time in order
         self.zero_since = time.monotonic()  # when the wheels were last told to stop (None: moving)
@@ -4974,7 +5234,7 @@ class TeleopState:
             rospy.Subscriber(
                 f"/{self.vehicle}/imu_node/data",
                 Imu,
-                lambda msg: self.odom.on_gyro(msg.angular_velocity.z),
+                lambda msg: self.odom.on_gyro(msg.angular_velocity.z, stamp=_stamp_s(msg)),
                 queue_size=10,
             )
             print(f"Odometry on (wheel radius {radius} m, baseline {baseline} m, encoders + gyro)", flush=True)
@@ -5015,13 +5275,16 @@ class TeleopState:
             reset_pose=self.odom.reset,
             set_wheels=self.set_wheels,
             stop_wheels=self.stop,
-            get_tof=lambda: self.tof_m,
+            get_tof=self.tof.get,
             client_alive=lambda: time.monotonic() - self.last_poll < CLIENT_TIMEOUT_S,
             trim=read_calibration(self._odom_file).get("trim", 0.0),
             on_trim=lambda t: save_calibration(self._odom_file, trim=t),
             gate=self._hri_gate,
             get_obstacle_m=lambda: self.mission_config.get("safety_m", 0.15),
             get_encounter_cap=lambda: self.mission_config.get("encounter_speed", 0.20),
+            leg_hold=self._hri_leg_hold,
+            driver_alive=lambda: time.monotonic() - self.exec_time < 1.0,
+            max_laps=lambda: self.mission_config.get("experiment_laps", 5),
         )
         self.routes = RouteStore(route_file_path())
         print(f"Routes on: saved in {self.routes.path}", flush=True)
@@ -5109,7 +5372,7 @@ class TeleopState:
 
                 self.book = YieldBook(default_book_path(self.gallery.path), config=self.mission_config)
                 self.encounters = EncounterManager(
-                    self.book, self._faces_now, lambda: self.tof_m, self._travel_now,
+                    self.book, self._faces_now, self.tof.get, self._travel_now,
                     log_path=os.path.join(os.path.dirname(self.gallery.path) or ".", "encounters.jsonl"),
                     known=lambda code: code in self._participants(),
                     config=self.mission_config,
@@ -5143,7 +5406,7 @@ class TeleopState:
             client_alive=lambda: time.monotonic() - self.last_poll < CLIENT_TIMEOUT_S,
             get_slow_cap=lambda: self.mission_config.get("encounter_speed", 0.25),
         )
-        self.probe = MotionProbe(self._faces_now, lambda: self.tof_m, config=self.mission_config,
+        self.probe = MotionProbe(self._faces_now, self.tof.get, config=self.mission_config,
                                  trace_path=(os.path.join(os.path.dirname(self.gallery.path) or ".", "probe_traces.jsonl")
                                              if self.gallery is not None else None))
         threading.Thread(target=self._mission_aux_loop, daemon=True).start()
@@ -5163,9 +5426,22 @@ class TeleopState:
             time.sleep(0.1)
 
     # ---- HRI: who yields (encounter.py, yield_policy.py) ----
+    def _experiment_lap(self):
+        """Laps done in a back-and-forth experiment run (0, 1, ...), or None when no experiment runs."""
+        r = self.route
+        if not (r.loop and r.state in ("running", "waiting", "paused") and r._lap_limit() > 0):
+            return None
+        return r.laps
+
     def _hri_gate(self, now, turning):
         enc = self.encounters
+        if enc is not None and enc.lap_fn is None:
+            enc.lap_fn = self._experiment_lap
         return enc.gate(now, turning) if enc is not None else ("drive", None)
+
+    def _hri_leg_hold(self, now, at_limit):
+        enc = self.encounters
+        return enc.leg_hold(now, at_limit) if enc is not None else False
 
     def _engine_led(self, mode, duration=None):
         """LEDs the encounter engine asks for. In operator mode the operator flashes them (R/B), so only "off" passes."""
@@ -5232,7 +5508,8 @@ class TeleopState:
             "gallery": self.gallery_status(),
             "route": self.route.status() if getattr(self, "route", None) else None,
             "odom": self.odom.state() if getattr(self, "odom", None) else None,
-            "tof_m": self.tof_m,
+            "tof_m": self.tof.get(),
+            "tof_state": self.tof.state(),
             "enroll": self._enroll_status(),
             "link_url": self.link_display.url() if self.link_display is not None else None,
         }
@@ -5666,6 +5943,7 @@ class TeleopState:
 
     def _on_exec(self, msg):
         with self.lock:
+            self.exec_time = time.monotonic()
             self.exec_left = float(msg.vel_left)
             self.exec_right = float(msg.vel_right)
         ex = (round(float(msg.vel_left), 2), round(float(msg.vel_right), 2))
@@ -5685,10 +5963,7 @@ class TeleopState:
             self.frame_cond.notify_all()
 
     def _on_tof(self, msg):
-        val = float(msg.range)
-        if 0.0 < val < 5.0:
-            with self.lock:
-                self.tof_m = val
+        self.tof.update(msg.range, getattr(msg, "min_range", None), getattr(msg, "max_range", None))
 
     def _publish_raw(self, left, right):
         msg = WheelsCmdStamped()
@@ -5844,7 +6119,8 @@ class TeleopState:
                 "cmd_right": self.cmd_right,
                 "exec_left": self.exec_left,
                 "exec_right": self.exec_right,
-                "tof_m": self.tof_m,
+                "tof_m": self.tof.get(),
+                "tof_state": self.tof.state(),
                 "has_camera": self.latest_jpeg is not None,
                 "odom": self.odom.state() if getattr(self, "odom", None) else None,
                 "route": self.route.status() if getattr(self, "route", None) else None,
@@ -5871,6 +6147,15 @@ class TeleopState:
 
 
 STATE = None
+
+
+def _stamp_s(msg):
+    """A ROS message's header stamp in seconds, or None (no header, or not set)."""
+    try:
+        t = msg.header.stamp.to_sec()
+        return t if t > 0 else None
+    except Exception:
+        return None
 
 
 def read_calibration(path):
@@ -6210,10 +6495,14 @@ class TeleopHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/" or self.path.startswith("/?"):
-            body = HTML_PAGE.encode("utf-8")
+            gz = _accepts_gzip(self.headers.get("Accept-Encoding"))
+            body = HTML_PAGE_GZ if gz else HTML_PAGE.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            if gz:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
             self.end_headers()
             self.wfile.write(body)
         elif self.path == "/status" or self.path.startswith("/status?"):

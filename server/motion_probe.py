@@ -24,7 +24,7 @@ from encounter import (
     FACE_FRESH_S, LOST_S, MIN_STOP_S, PATH_BAND, APPROACH_M, TOF_NEAR_M, WAIT_DETECT_S, EncounterManager,
 )
 import motion_est as me
-from motion_est import FACE_A, FACE_B, LiveLabel, RANGER, estimate, sigma_d, size_of_dist
+from motion_est import LiveLabel, RANGER, estimate, sigma_d, size_of_dist
 
 KINDS = ("approach", "stop_go", "stop", "retreat")
 LABELS = {
@@ -155,14 +155,17 @@ class _ReplayBook:
 
 
 class _ReplayConfig:
-    """The mission settings, but the encounter starts at once (the person is placed in front for the test)."""
+    """The mission settings, but the encounter starts at once (the person is placed in front for the test and the
+    robot does not move, so it must not wait to come up to the stopping distance first)."""
 
     def __init__(self, cfg):
         self._cfg = cfg
 
     def get(self, key, default=None):
-        if key == "engage_m":
+        if key in ("engage_m", "identify_m"):
             return 99.0
+        if key == "stop_det_n":   # the person stands there from the first frame: start on it
+            return 1
         return self._cfg(key, default) if self._cfg is not None else default
 
 

@@ -6,11 +6,12 @@ The route follower asks gate() on every control step while it drives. gate() ans
   ("slow", msg)   drive, at most encounter_speed (the follower's obstacle stop still applies)
   ("pause", msg)  give up: the follower pauses the run (an encounter that never ends)
 
-  idle --face ahead, closer than engage_m, not recognized yet, farther than identify_m--> approach:
-          ("slow", msg), no encounter yet: a face is too small to recognize from afar (~1.2 m on this
-          camera), so the robot drives on slowly until it is recognized or within identify_m. Not for a
-          person walking in (face growing, robot travel taken out): that one is met at once, as before
-  idle --recognized person ahead closer than engage_m, or anyone closer than identify_m--> stop
+  idle --face ahead, closer than engage_m, farther than identify_m--> approach:
+          ("slow", msg), no encounter yet: the robot drives on slowly up to identify_m (the stopping
+          distance), recognized or not. 12-20: a recognized person used to be met at once at engage_m
+          (~1.5 m), which the user found too far. Not for a person walking in (face growing, robot travel
+          taken out): that one is met at once, as before
+  idle --anyone ahead closer than identify_m, or walking in closer than engage_m--> stop
           (always; recognize or wait for auto-enroll)
   stop --non_yielder (bad)-->  go          red LED flash + drive on without yielding
   stop --yielder (good)----->  yield_good  blue LED flash + hold to yield (pass if person waits long)
@@ -33,24 +34,24 @@ import time
 from collections import deque
 
 from motion_est import (
-    APPROACH_HOLD_S, CUR_SPAN_S, FACE_A, FACE_B, GROW_HOLD_S, GROW_SPAN_S, MOVED_HOLD_S, PASS_HOLD_S,
-    PASS_REF_SPAN_S, RANGER, REACT_S, REF_SPAN_S, WINDOW_S,
+    APPROACH_HOLD_S, CUR_SPAN_S, GROW_HOLD_S, MOVED_HOLD_S, PASS_HOLD_S,
+    PASS_REF_SPAN_S, RANGER, REACT_S, REF_SPAN_S, TOF_AGREE_M, WINDOW_S,
     ahead_dist, dist_of_size, estimate, grow_thr, observe_thresholds, theil_sen, walking_closer,
 )
 from yield_policy import SCORE_CLEAR, SCORE_NONE
 
-ENGAGE_M = 2.0          # a person closer than this, ahead, starts an encounter (a recognized one at once)
-IDENTIFY_M = 1.0        # a face not recognized yet: drive on slowly up to this close, then stop there
+ENGAGE_M = 2.0          # a face ahead closer than this is noticed: the robot slows down and comes up to identify_m
+IDENTIFY_M = 1.0        # stopping distance: a face ahead (recognized or not) is approached slowly up to this close
 ENGAGE_OVER_ID_M = 0.5  # a face is always noticed at least this much farther than identify_m. 12-19
                         # evening the plan had set engage_m 1.0 = identify_m: the robot noticed a person
                         # only at 1 m and stopped at once, with no approach to recognize them
-APPROACH_LABEL = "KİŞİ GÖRÜLDÜ · TANIMAK İÇİN YAKLAŞIYOR"
+APPROACH_LABEL = "KİŞİ GÖRÜLDÜ · YAKLAŞIYOR"
 PATH_BAND = (0.2, 0.8)  # "ahead": face centre within this share of the image width
 FACE_FRESH_S = 1.0      # faces older than this are not looked at
 MIN_STOP_S = 1.5        # default stop duration before deciding (good / observe)
 ID_WAIT_S = 2.0         # wait up to this long for a known face to be recognized
 ENROLL_WAIT_S = 3.5     # wait up to this long while auto-enrollment is collecting samples
-BAD_STOP_S = 0.5        # brief pause before a bad person gets red-flash pass
+BAD_STOP_S = 4.0        # pause before a bad person gets red-flash pass (12-20: was 0.5, seemed to ignore them)
 GOOD_YIELD_WAIT_S = 5.0 # max wait while yielding with blue flash before proceeding if person stays still
 WAIT_DETECT_S = 3.0     # standing still this long while the robot waits = yielding
 OBSERVE_MAX_S = 6.0     # max observation window before deciding
@@ -61,14 +62,17 @@ TOF_NEAR_M = 1.0        # without a face, ToF gives the distance below this
 TOF_CLEAR_M = 0.5       # ToF beyond this (or nothing) = nobody right in front
 SAFETY_M = 0.15         # obstacle safety distance
 CLEAR_S = 1.5           # let_pass / yield_good: path must be clear this long (since the last detection)
-ENCOUNTER_SPEED = 0.25  # driving speed during an encounter
 PASS_TRAVEL_M = 0.3     # pass / go: done once robot drove this far and person is out of view
 PASS_COMPLETE_M = 0.60  # pass: done once robot drove past this distance even if target still nearby
 PASS_MAX_S = 5.0        # pass: finish cleanly after this long so waiting person is never stalled
 LET_PASS_MAX_S = 8.0    # let_pass: timeout when ToF > safety_m so robot cannot deadlock
 GO_MAX_S = 8.0          # go: max duration before finishing
 ENCOUNTER_MAX_S = 30.0  # longer than this: give up and pause the run
-COOLDOWN_S = 6.0        # same person does not start a new encounter this soon
+COOLDOWN_S = 6.0        # same person does not start a new encounter this soon (12-20 eve: unless the robot
+                        # has turned round since: after a U-turn the person ahead is met again)
+STOP_DET_N = 2          # a face ahead must be seen on this many detections (within STOP_DET_S) before the robot
+STOP_DET_S = 1.0        # slows or stops for it: 12-20 eve, single false faces stopped the robot for ~2 s
+STOP_MED_N = 3          # the stopping distance is the median of this many newest detections (robot travel out)
 COOLDOWN_ANY_S = 2.0    # nobody starts one this soon after the last
 STALE_S = 1.0           # gate() not called this long (run stopped): encounter dropped
 SIDE_EXIT = 0.25        # last seen this far from image centre = stepped aside
@@ -87,6 +91,29 @@ GROW_BOXES = 3          # the growth must be seen on this many boxes in a row (a
 GROW_NOISE_K = 4.0      # the growth threshold is also at least this many times the box noise measured on this face
 GROW_CAP = 0.35         # ... but never above this (a face 42% bigger is always "came closer")
 CONFIRM_S = 1.0         # "yielded": the robot holds this much longer and checks the face is still not growing
+
+APPR_LOST_S = 2.0       # approach: no face ahead this long = the person left the path, the robot drives on
+APPR_KEEP_M = 0.3       # approach: goes on while the face is within engage_m + this (no flicker at the edge)
+APPR_FAR_N = 2          # ... and ends on distance only after this many boxes in a row beyond that (one false far
+                        # box while the person's own face is missed no longer ends it)
+APPR_BLIND_S = 0.6      # approach, no face on this step, the person at the stopping distance (front ToF, or the
+                        # last box moved on by the robot's travel): the robot stands, and after this long the
+                        # encounter starts there without a face (it never drives on into them)
+APPR_NEAR_HYST_M = 0.1  # ... while it stands for that, up to this much farther still counts (ToF noise at the edge)
+APPR_EST_V_MIN = 0.08   # approach with the face lost and nothing saying the person left: it goes on to the stopping
+APPR_EST_SLACK_S = 1.0  # distance for as long as covering the rest at this speed (m/s) would take, plus this
+AFTER_SLOW_S = 8.0      # this long after an encounter the robot leaves slowly (not at walk speed) while the front
+AFTER_SLOW_OVER_M = 0.2  # ToF still has something within identify_m + this (the person it just met), until it turns
+SAFETY_START_M = 0.05   # an encounter that starts with the ToF already within safety_m + this: the robot drove
+                        # there itself, "came into the safety distance" is not held against the person
+HOLD_STATES = ("stop", "observe", "yield_good", "let_pass")   # the robot stands for the person: the leg is kept
+STOP_USE_TOF = True     # the stop is decided on the front ToF's distance when it measures the same person
+TOF_STOP_X = 0.15       # ... the face centre within this of the image centre (the ToF looks straight ahead)
+TOF_STOP_FACE_SLACK_M = 0.35  # ... and the face not already this much closer than the stopping distance
+WALKIN_V_MIN = 0.3      # a person coming closer faster than this (m/s, the robot's travel taken out) walks in:
+STOP_LEAD_S = 1.0       # ... the stop is decided on where they will be this much later. 12-20 eve (after
+                        # "approach everyone to identify_m"): the median of 3 boxes lagged a walking person,
+                        # the robot stopped 0.35-0.6 m from them or not at all (bench: 23-34 of 40 runs)
 
 DRIVE = ("drive", None)
 
@@ -121,6 +148,7 @@ class EncounterManager:
         self._get_travel = get_travel   # -> odometry distance driven so far, metres
         self._clock = clock
         self._wall = wall
+        self.lap_fn = None              # () -> laps done in an experiment run, or None (no experiment)
         self._known = known             # code -> still a participant?
         self.config = config            # optional MissionConfig
         self._on_led = on_led           # optional callback(mode) or callback(mode, duration=...)
@@ -143,10 +171,19 @@ class EncounterManager:
         self.last_view = None
         self.demo = None
         self._pre = deque(maxlen=12)    # (t_det, log size, size, travel) of the face ahead before an encounter
+        self._pivots = 0                # pivots the route started (a cooldown holds only within one leg)
+        self._was_turning = False
         self._pre_t = None
         self._appr_t = None             # approaching a face to recognize it: since when (None: not)
         self._appr_seen = 0.0           # ... the face was last seen then
         self._appr_d = None             # ... at about this distance
+        self._meet_now = False          # the route cannot come closer (leg extension used up): meet here
+        self._appr_ref = None           # ... the last face ahead of the approach: (distance, travel, t_det, face)
+        self._appr_near = None          # ... standing at the stopping distance without a face since
+        self._appr_far = (0, None)      # ... boxes beyond the limit in a row, time of the last one
+        self._resume = False            # the run paused while a person was approached / met: look again on resume
+        self._travel_gate = 0.0         # travel at the last gate()
+        self._met = None                # the last encounter's end: (time, pivots then, met without a face)
 
     def _cfg(self, key, default):
         if self.config is None:
@@ -199,6 +236,63 @@ class EncounterManager:
     @staticmethod
     def _face_dist(face):
         return RANGER.dist(face)  # fused box height/width (motion_est.py)
+
+    def _steady_dist(self, now_travel, t_det):
+        """Distance to the face ahead for the stop: median of the STOP_MED_N newest detections, each moved on
+        by the robot's travel since (one noisy box no longer stops the robot early or late)."""
+        ds = [dist_of_size(sz) - (now_travel - tr) for t, _z, sz, tr in self._pre if t_det - STOP_DET_S <= t <= t_det + 1e-6]
+        ds = sorted(ds[-STOP_MED_N:])
+        return ds[len(ds) // 2] if ds else None
+
+    def _walk_speed(self, now_travel, t_det):
+        """The person's own speed towards the robot (m/s; the robot's travel taken out) over the last PRE_S of
+        detections; None with too few of them."""
+        pts = [(t, dist_of_size(sz) - (now_travel - tr)) for t, _z, sz, tr in self._pre
+               if t_det - PRE_S <= t <= t_det + 1e-6]
+        if len(pts) < 3 or pts[-1][0] - pts[0][0] < 0.4:
+            return None
+        m, _lvl = theil_sen(pts)
+        return None if m is None else -m
+
+    def _stop_dist(self, d_face, face, tof, identify_m):
+        """Distance the stop is decided on: the front ToF when it clearly measures the same person (fresh,
+        the face near the image centre, within TOF_AGREE_M of the face distance), else the face distance.
+        -> (metres, "tof" | "face")"""
+        if not STOP_USE_TOF or tof is None:
+            return d_face, "face"
+        cx = face["x"] + face["w"] / 2
+        if abs(cx - 0.5) > TOF_STOP_X or abs(tof - d_face) > TOF_AGREE_M:
+            return d_face, "face"
+        if d_face <= max(0.15, identify_m - TOF_STOP_FACE_SLACK_M):
+            return d_face, "face"     # the face says far closer than the stopping distance: stop on it
+        return tof, "tof"
+
+    def leg_hold(self, now=None, at_limit=False):
+        """Asked by the route follower before it leaves a leg (turn point): True while a noticed person is
+        being approached, or met standing: the follower keeps straight on instead of turning away.
+        at_limit: the follower cannot go further: the next gate() meets the person where the robot is."""
+        now = self._clock() if now is None else now
+        with self.lock:
+            if not self.book.enabled or self.last_gate is None:
+                return False
+            if now - self.last_gate > STALE_S:
+                # the run is back after a pause (page outage, Duraklat/Devam, drive key): the gate, asked
+                # right after this, looks for the person again (APPR_LOST_S): no turning away before that
+                return self._resume or self._appr_t is not None or self.state in HOLD_STATES
+            if self.state == "idle":
+                hold = self._appr_t is not None and now - self._appr_seen < APPR_LOST_S
+                if hold and at_limit:
+                    self._meet_now = True
+                return hold
+            return self.state in HOLD_STATES
+
+    def _seen_n(self, t_det):
+        return sum(1 for t, _z, _s, _tr in self._pre if t_det - STOP_DET_S <= t <= t_det + 1e-6)
+
+    def _cooling(self, code, now):
+        """Same person too soon, and the robot has not turned round since."""
+        until, piv = self.cool.get(code or "", (0.0, -1))
+        return now < until and piv == self._pivots
 
     @staticmethod
     def _face_ahead(face):
@@ -260,7 +354,7 @@ class EncounterManager:
             c["react_checked"] = True
             if c["d0"] < GRACE_MIN_D:
                 c["walking_in"] = False
-            elif not c["walking_in"]:
+            elif not c["walking_in"] and c["scale"]:   # (met without a face: no box to compare yet)
                 # the face at the stop (last box before it and the first one) against the last two boxes now
                 sc = list(c["scale"])
                 first = (c.get("pre_z") or [])[-1:] + [sc[0][1]]
@@ -361,7 +455,13 @@ class EncounterManager:
         before = sorted(abs(x - 0.5) for t, _z, x, _s in sc if t_last - 2.0 <= t <= t_last - 0.6)
         if not before:
             return True        # seen only briefly: the off-centre exit is all there is
-        return abs(c["x"] - 0.5) - before[len(before) // 2] >= SIDE_TREND
+        if abs(c["x"] - 0.5) - before[len(before) // 2] >= SIDE_TREND:
+            return True
+        # 12-20: the robot now stops closer, so a person may step aside and stand off the path for a few
+        # seconds before they count as gone; their last second shows no move then. Compare with where the
+        # face was at the stop as well (twice the step, as the span is longer).
+        at_stop = sorted(abs(x - 0.5) for t, _z, x, _s in sc if t <= c["t0"] + 1.0)
+        return bool(at_stop) and abs(c["x"] - 0.5) - at_stop[len(at_stop) // 2] >= 2 * SIDE_TREND
 
     @staticmethod
     def _median_recent(samples, now, span):
@@ -648,18 +748,114 @@ class EncounterManager:
         if self._appr_t is not None:
             self._appr_t, self._appr_d = None, None
             self.message = ""
+        self._appr_ref, self._appr_near, self._appr_far = None, None, (0, None)
         return DRIVE
 
+    def _approach_blind(self, now, faces, tof, travel, identify_m, engage_m, meet_now):
+        """Approaching, and no face ahead on this step (a missed box, the head turned away, out of the band).
+        Once noticed, the person is taken to be where the last box put them (moved on by the robot's travel)
+        until something says they left: their face seen outside the band (stepped aside), or the time the
+        rest of the way can take at the slowest (APPR_EST_V_MIN, APPR_EST_SLACK_S) is over. So the approach
+        goes on slowly and never ends in driving on at full speed into them: at the stopping distance (front
+        ToF, or that estimate) the robot stands, and after APPR_BLIND_S the encounter starts without a face."""
+        t = tof if STOP_USE_TOF else None
+        ref = self._appr_ref
+        if ref is None and t is not None and t <= engage_m:
+            # back after a pause and no face seen yet: what the ToF has ahead is taken as the person
+            ref = self._appr_ref = (t, travel, now, None)
+        pred = None if ref is None else ref[0] - (travel - ref[1])   # where the last face would be now
+        fc = None if ref is None else ref[3]
+        alive = (ref is not None
+                 and now - ref[2] <= max(0.0, ref[0] - identify_m) / APPR_EST_V_MIN + APPR_EST_SLACK_S)
+        lim = identify_m + (APPR_NEAR_HYST_M if self._appr_near is not None else 0.0)
+        # the ToF measures the approached person: their last face near the image centre, and the ToF not
+        # farther than that face would be now (nearer: they walked in)
+        tof_person = (t is not None and ref is not None
+                      and (fc is None or abs(fc["x"] + fc["w"] / 2 - 0.5) <= TOF_STOP_X) and t <= pred + TOF_AGREE_M)
+        # their face (about the last box's size) in view outside the band: they stepped aside
+        aside = fc is not None and self._beside(faces, fc["h"]) is not None
+        est = ref is not None and not aside
+        if t is not None and t <= lim:
+            d, src = t, "tof"
+        elif est and pred <= lim:
+            d, src = max(0.05, pred), "est"
+        elif meet_now and alive and (tof_person or est):
+            d, src = (t, "tof") if tof_person else (max(0.05, pred), "est")   # the leg cannot go on: met from here
+        else:
+            self._appr_near = None
+            if alive and (tof_person or est):
+                self._appr_seen = now
+            return ("slow", self.message)
+        self._appr_seen = now
+        if self._appr_near is None:
+            self._appr_near = now
+        if now - self._appr_near < APPR_BLIND_S:
+            return ("hold", self.message)
+        d_face = None if pred is None else round(pred, 2)
+        if fc is None:               # (after a pause: nobody seen yet since)
+            return self._begin(now, self._pre_t or 0.0, travel, tof, None, d, src, d_face, 0.5, None, None, seen=now)
+        return self._begin(now, ref[2], travel, tof, fc.get("id"), d, src, d_face,
+                           fc["x"] + fc["w"] / 2, fc["h"], None)
+
+    def _begin(self, now, t_det, travel, tof, code, d, d_src, d_face, cx, h, face, seen=None):
+        """The encounter starts: the robot stops. face None: started without a face on this step (ToF / the
+        last box): no face sample yet, the person's side and size are the last box's."""
+        self._appr_t = None
+        self._appr_ref, self._appr_near, self._appr_far = None, None, (0, None)
+        tof_init = [(now, tof)] if (tof is not None and tof < TOF_NEAR_M) else []
+        # one face sample per detection (~4 Hz), at the time it was made; the gate runs at 20 Hz
+        self.cur = {
+            "t0": now, "code": code, "d0": round(d, 2), "d0_src": d_src, "d0_face": d_face,
+            "blind": face is None, "faced_n": 0, "tof0": tof,
+            "face_samples": deque(maxlen=80),
+            "face_travel": deque(maxlen=80),
+            "scale": deque(maxlen=120),
+            "z_floor": None, "z_last_t": None, "grow": 0.0, "grow_max": 0.0, "grow_since": None,
+            "grew": False, "trace_ev": [], "travel0": travel,
+            "walking_in": self._walking_in_before(t_det, travel),
+            "pre_z": [self._z_comp(sz, tr - travel) for t, _z, sz, tr in self._pre
+                      if t_det - PRE_S <= t < t_det - 1e-4],
+            "tof_samples": deque(tof_init, maxlen=160),
+            "t_det": t_det, "seen": t_det if seen is None else seen, "x": cx, "h": h,
+            "klass": None, "before": None, "score": None, "why": "",
+            "approach_max": 0.0, "safety": False, "robot": None,
+            "last_obs_t": now, "led_used": "off",
+            "d_face_ref": None, "d_tof_ref": None,
+            "approach_since": None, "t_let_pass": None,
+            "rest_since": None, "closer_since": None, "away_max": 0.0, "came_in": False, "final": False,
+            "pending_text": None,
+            "stages": {}, "id_how": None, "verdict": None, "hist": None, "decision": None,
+            "continued": False, "saw_enroll": False, "known_at_start": bool(code), "pivots0": self._pivots,
+            "result_text": None, "continue_text": None,
+        }
+        self.cur["react_t"] = now + (REACT_S if self.cur["walking_in"] and d >= GRACE_MIN_D else 0.0)
+        if face is not None:
+            self._add_sample(self.cur, t_det, face, travel)
+        self._pre.clear()
+        self.state = "stop"
+        self._set_led("off")
+        self._stage(self.cur, "detected", now)
+        self._stage(self.cur, "stopped", now)
+        who = f"{code} tespit edildi" if code else "Yeni insan tespit edildi"
+        self._emit("detect", "warn", f"{who} — robot DURUYOR",
+                   f"Yaklaşık {d:.1f} m önde, yolun üzerinde. Robot duruyor ve kişiyi tanımaya çalışıyor.")
+        return ("hold", self._say(f"{self._name()} önde: duruluyor."))
+
     def _approaching(self, now):
-        return self.state == "idle" and self._appr_t is not None and now - self._appr_seen < LOST_S
+        return self.state == "idle" and self._appr_t is not None and now - self._appr_seen < APPR_LOST_S
 
     def _drop_if_stale(self, now):
         """Run stopped mid-encounter: forget it, turn LEDs off, nothing is scored."""
         if self._appr_t is not None and self.last_gate is not None and now - self.last_gate > STALE_S:
             self._appr_t, self._appr_d = None, None   # the run stopped while approaching
+            self._appr_ref, self._appr_near, self._appr_far = None, None, (0, None)
+            self._meet_now = False
+            self._resume = True                       # ... if it goes on, the gate looks for the person again
             if self.state == "idle":
                 self.message = ""
         if self.state != "idle" and self.last_gate is not None and now - self.last_gate > STALE_S:
+            if self.state in HOLD_STATES:
+                self._resume = True
             if self.cur is not None:
                 self.last_view = self._view(self.cur, now, done=True, cancelled=True)
                 self._emit("cancel", "info", "Karşılaşma iptal edildi", "Görev durduruldu; bu karşılaşma puanlanmadı.")
@@ -669,11 +865,38 @@ class EncounterManager:
     # ---- the gate ----
     def gate(self, now=None, turning=False):
         now = self._clock() if now is None else now
+        act = self._gate(now, turning)
+        if act[0] == "drive" and not turning:
+            with self.lock:
+                if self._leaving_slow(now):
+                    return ("slow", act[1])
+        return act
+
+    def _leaving_slow(self, now):
+        """Just after an encounter (AFTER_SLOW_S, and the robot has not turned since): slow instead of walk
+        speed while the front ToF still has something within the stopping distance + AFTER_SLOW_OVER_M, and
+        after an encounter that never had a face (nothing says the person left) whatever the ToF says."""
+        if self._met is None or self.state != "idle" or not self.book.enabled:
+            return False
+        t_end, pivots, no_face = self._met
+        if now - t_end > AFTER_SLOW_S or pivots != self._pivots:
+            return False
+        if no_face:
+            return True
+        tof = self._get_tof()
+        return tof is not None and tof <= float(self._cfg("identify_m", IDENTIFY_M)) + AFTER_SLOW_OVER_M
+
+    def _gate(self, now, turning):
         with self.lock:
             self._drop_if_stale(now)
             self.last_gate = now
+            if turning and not self._was_turning:
+                self._pivots += 1           # turning round: whoever is ahead next is a new encounter
+                self.cool_any = 0.0
+            self._was_turning = bool(turning)
             if not self.book.enabled:
                 self.state, self.cur, self.message = "idle", None, ""
+                self._resume = False
                 self._set_led("off")
                 return DRIVE
 
@@ -682,6 +905,16 @@ class EncounterManager:
             t_det = None if age is None else now - age   # when the latest face detection was made
             tof = self._get_tof()
             travel = self._get_travel() or 0.0
+            if self._resume:
+                # back after a pause in which a person was being approached or met (dropped as stale): the
+                # approach is on again for APPR_LOST_S (slow, the leg kept); one box at the stopping distance
+                # then stops the robot at once, and with nobody seen in that time the robot drives on.
+                # (Not at a new start: the odometry begins again from 0 there.)
+                self._resume = False
+                if self.state == "idle" and not turning and travel >= self._travel_gate - 0.05:
+                    self._appr_t, self._appr_seen, self._appr_d = now, now, None
+                    self._appr_ref, self._appr_near, self._appr_far = None, None, (0, None)
+            self._travel_gate = travel
 
             engage_m = max(float(self._cfg("engage_m", ENGAGE_M)),
                            float(self._cfg("identify_m", IDENTIFY_M)) + ENGAGE_OVER_ID_M)
@@ -696,72 +929,88 @@ class EncounterManager:
                     self._pre_t = t_det
                     sz = RANGER.size(face)
                     self._pre.append((t_det, math.log(max(sz, 1e-3)), sz, travel))
-                approaching = self._appr_t is not None and now - self._appr_seen < LOST_S
+                approaching = self._appr_t is not None and now - self._appr_seen < APPR_LOST_S
+                meet_now, self._meet_now = self._meet_now, False
+                identify_m = min(engage_m, float(self._cfg("identify_m", IDENTIFY_M)))
                 if turning or face is None or now < self.cool_any:
                     if approaching and not turning and now >= self.cool_any:
-                        # a missed detection or two: keep the slow approach instead of speeding up
-                        return ("slow", self.message)
+                        # a missed detection or more: keep the slow approach instead of speeding up; with
+                        # the person at the stopping distance (ToF / last box) stand, then meet them there
+                        return self._approach_blind(now, faces, tof, travel, identify_m, engage_m, meet_now)
                     return self._approach_end()
-                d = self._face_dist(face)
+                self._appr_near = None
+                d = self._steady_dist(travel, t_det)
+                if d is None:
+                    d = self._face_dist(face)
                 code = face.get("id")
-                if d > engage_m or now < self.cool.get(code or "", 0.0):
+                limit = engage_m + (APPR_KEEP_M if approaching else 0.0)
+                if approaching and self._pre and d > limit and not self._cooling(code, now):
+                    # beyond the noticing distance: the newest box alone decides (the median of 3 still holds
+                    # a far one after it), and only APPR_FAR_N far boxes in a row end the approach
+                    d_new = dist_of_size(self._pre[-1][2]) - (travel - self._pre[-1][3])
+                    if d_new <= limit:
+                        d, self._appr_far = d_new, (0, None)
+                    else:
+                        n_far, t_far = self._appr_far
+                        if t_far != t_det:
+                            n_far += 1
+                            self._appr_far = (n_far, t_det)
+                        if n_far < APPR_FAR_N:
+                            return ("slow", self.message)   # (not "seen": APPR_LOST_S goes on counting)
+                elif approaching:
+                    self._appr_far = (0, None)
+                if d > limit or self._cooling(code, now):
                     return self._approach_end()
-                identify_m = min(engage_m, float(self._cfg("identify_m", IDENTIFY_M)))
-                if not code and d > identify_m and not self._walking_in_before(t_det, travel):
-                    # not recognized yet and too far to recognize: come closer slowly, do not stop here.
-                    # Someone walking in is met at once instead (stop now: they get REACT_S, as before)
+                if not approaching and self._seen_n(t_det) < int(self._cfg("stop_det_n", STOP_DET_N)):
+                    # one detection only (could be a false face): neither stop nor slow down for it yet.
+                    # (Once the approach is on, the person is confirmed: one box at the stopping distance stops)
+                    return self._approach_end()
+                lead = 0.0
+                v_p = self._walk_speed(travel, t_det)
+                if v_p is not None and v_p >= WALKIN_V_MIN and self._pre:
+                    # walking in: the median of 3 boxes lags them, the newest box says where they are, and
+                    # the stop is decided on where they will be STOP_LEAD_S from now
+                    d = min(d, dist_of_size(self._pre[-1][2]) - (travel - self._pre[-1][3]))
+                    lead = v_p * STOP_LEAD_S
+                d, d_src = self._stop_dist(d, face, tof, identify_m)
+                if d_src == "face":
+                    lead += max(0.0, v_p or 0.0) * (now - t_det) if lead else 0.0   # the box's own age
+                if d - lead > identify_m and not (meet_now and approaching):
+                    # still farther than the stopping distance: come closer slowly, recognized or not (a face
+                    # not recognized yet gets recognized on the way). 12-20 eve: someone walking in too (they
+                    # were met at once, 0.9-1.3 m away, and the user saw the robot stop far from the person)
                     if not approaching:
                         self._appr_t = now
-                        self._emit("approach", "info", "Kişi görüldü — tanımak için yaklaşıyor",
-                                   f"Yaklaşık {d:.1f} m önde; yüz bu uzaklıktan tanınamıyor. Robot yavaşlayıp "
-                                   f"{identify_m:.1f} m'ye kadar yaklaşacak, tanıyınca duracak.")
+                        self._emit("approach", "info", "Kişi görüldü — yaklaşıyor",
+                                   f"Yaklaşık {d:.1f} m önde. Robot yavaşlayıp {identify_m:.1f} m'ye kadar "
+                                   f"yaklaşacak, sonra duracak.")
                     self._appr_seen, self._appr_d = now, round(d, 2)
-                    return ("slow", self._say(f"Kişi {d:.1f} m önde: tanımak için yavaşça yaklaşıyor."))
-                self._appr_t = None
-                tof_init = [(now, tof)] if (tof is not None and tof < TOF_NEAR_M) else []
-                # one face sample per detection (~4 Hz), at the time it was made; the gate runs at 20 Hz
-                self.cur = {
-                    "t0": now, "code": code, "d0": round(d, 2),
-                    "face_samples": deque(maxlen=80),
-                    "face_travel": deque(maxlen=80),
-                    "scale": deque(maxlen=120),
-                    "z_floor": None, "z_last_t": None, "grow": 0.0, "grow_max": 0.0, "grow_since": None,
-                    "grew": False, "trace_ev": [], "travel0": travel,
-                    "walking_in": self._walking_in_before(t_det, travel),
-                    "pre_z": [self._z_comp(sz, tr - travel) for t, _z, sz, tr in self._pre
-                              if t_det - PRE_S <= t < t_det - 1e-4],
-                    "tof_samples": deque(tof_init, maxlen=160),
-                    "t_det": t_det, "seen": t_det, "x": face["x"] + face["w"] / 2, "h": face["h"],
-                    "klass": None, "before": None, "score": None, "why": "",
-                    "approach_max": 0.0, "safety": False, "robot": None,
-                    "last_obs_t": now, "led_used": "off",
-                    "d_face_ref": None, "d_tof_ref": None,
-                    "approach_since": None, "t_let_pass": None,
-                    "rest_since": None, "closer_since": None, "away_max": 0.0, "came_in": False, "final": False,
-                    "pending_text": None,
-                    "stages": {}, "id_how": None, "verdict": None, "hist": None, "decision": None,
-                    "continued": False, "saw_enroll": False, "known_at_start": bool(code),
-                    "result_text": None, "continue_text": None,
-                }
-                self.cur["react_t"] = now + (REACT_S if self.cur["walking_in"] and d >= GRACE_MIN_D else 0.0)
-                self._add_sample(self.cur, t_det, face, travel)
-                self._pre.clear()
-                self.state = "stop"
-                self._set_led("off")
-                self._stage(self.cur, "detected", now)
-                self._stage(self.cur, "stopped", now)
-                who = f"{code} tespit edildi" if code else "Yeni insan tespit edildi"
-                self._emit("detect", "warn", f"{who} — robot DURUYOR",
-                           f"Yaklaşık {d:.1f} m önde, yolun üzerinde. Robot duruyor ve kişiyi tanımaya çalışıyor.")
-                return ("hold", self._say(f"{self._name()} önde: duruluyor."))
+                    self._appr_ref = (d, travel, t_det, face)
+                    return ("slow", self._say(f"Kişi {d:.1f} m önde: yavaşça yaklaşıyor."))
+                return self._begin(now, t_det, travel, tof, code, d, d_src, round(self._face_dist(face), 2),
+                                   face["x"] + face["w"] / 2, face["h"], face)
 
             c = self.cur
             new_det = t_det is not None and t_det > c["t_det"] + 1e-4
+            # pass / go, and the robot turns or has turned since the stop (the U-turn right after an encounter
+            # past the turn point): the camera and the ToF sweep the room. Nothing they give is about the person
+            # any more: no samples, no "came closer" (the distance along the heading shrinks as the robot turns
+            # away: a standing person's +1 became 0), no "blocked" from a wall
+            away = self.state in ("pass", "go") and (turning or self._pivots != c.get("pivots0", self._pivots))
+            if away:
+                face, faces = None, []
             if face is not None:
                 c["seen"], c["x"], c["h"] = t_det, face["x"] + face["w"] / 2, face["h"]
+                if (c.get("blind") and not c.get("faced") and new_det and self.state in HOLD_STATES
+                        and abs(self._face_dist(face) - c["d0"]) <= TOF_AGREE_M
+                        and (not c["code"] or face.get("id") in (None, c["code"]))):
+                    # met without a face: scored only once their face is back ahead, STOP_DET_N boxes at about
+                    # the distance of the stop (not any box, not somebody else's)
+                    c["faced_n"] = c.get("faced_n", 0) + 1
+                    c["faced"] = c["faced_n"] >= STOP_DET_N
                 if face.get("id") and not c["code"] and self.state == "stop":
                     c["code"] = face["id"]
-                    if now < self.cool.get(c["code"], 0.0):  # recognized only now: same person too soon
+                    if self._cooling(c["code"], now):  # recognized only now: same person too soon
                         self._emit("skip", "info", f"{c['code']} az önce karşılaşıldı",
                                    "Aynı kişiyle yeni karşılaşma için bekleme süresi dolmadı: robot yola devam ediyor.")
                         self.state, self.cur, self.message = "idle", None, ""
@@ -779,10 +1028,11 @@ class EncounterManager:
                         self._add_sample(c, t_det, side, travel)
             if new_det:
                 c["t_det"] = t_det
-            if tof is not None and tof < TOF_NEAR_M:
+            if tof is not None and tof < TOF_NEAR_M and not away:
                 c["tof_samples"].append((now, tof))
 
-            safety_now = (tof is not None and tof < safety_m)
+            safety_now = ((tof is not None and tof < safety_m) and not away
+                          and not (c.get("tof0") is not None and c["tof0"] < safety_m + SAFETY_START_M))
             if safety_now:
                 c["safety"] = True
 
@@ -798,7 +1048,7 @@ class EncounterManager:
                 self._finish(now, score, c["why"] or "took too long", drive_on=False)
                 return ("pause", self._say("Karşılaşma çok uzadı: duraklatıldı. Devam'a basın."))
 
-            gone = now - c["seen"] > LOST_S and (tof is None or tof > TOF_CLEAR_M)
+            gone = now - c["seen"] > LOST_S and (away or tof is None or tof > TOF_CLEAR_M)
 
             if self.state == "stop":
                 min_stop_s = float(self._cfg("min_stop_s", MIN_STOP_S))
@@ -807,7 +1057,13 @@ class EncounterManager:
                 bad_stop_s = float(self._cfg("bad_stop_s", BAD_STOP_S))
 
                 # walks straight in while the robot is still identifying: that is the answer already
-                watch = (not c["code"]) or self.book.klass(c["code"]) == "new"
+                # 12-20: observe_after_label (default on): a labeled person is stopped for and watched like a
+                # new one on every pass; the label keeps updating. Off: the old blue-yield / red-pass shortcut.
+                act_label = not bool(self._cfg("observe_after_label", True))
+                lap = self.lap_fn() if self.lap_fn is not None else None
+                if lap is not None:   # 12-20 experiment: observe in the first detect_laps laps, then act on the label
+                    act_label = lap >= int(self._cfg("detect_laps", 3))
+                watch = (not c["code"]) or self.book.klass(c["code"]) == "new" or not act_label
                 if watch:   # standing counts from the stop on
                     a_s, s_s = observe_thresholds(approach_m, still_m, self._recent_d(now), fused=RANGER.fused())
                     self._rest_update(c, now, self._motion(c, now), a_s, s_s)
@@ -844,8 +1100,10 @@ class EncounterManager:
                 if "analyzed" not in c["stages"]:
                     self._identify_and_analyze(now)
 
-                if c["klass"] == "non_yielder":
-                    if now - c["t0"] < bad_stop_s:
+                if act_label and c["klass"] == "non_yielder":
+                    # 12-20 eve: the same stop as everyone (min_stop_s), longer if bad_stop_s says so ("always
+                    # the same process"; at 0.5 s the robot seemed not to stop for a recognized person at all)
+                    if now - c["t0"] < max(bad_stop_s, min_stop_s):
                         return ("hold", self._say(f"{self._name()} (kötü): kısa duruş."))
                     self.state, c["robot"] = "go", "went"
                     c["t_go"], c["travel_go"], c["d_go"] = now, travel, self._recent_d(now)
@@ -861,7 +1119,7 @@ class EncounterManager:
                 if now - c["t0"] < min_stop_s:
                     return ("hold", self._say(f"{self._name()} önde: durdu, analiz ediliyor."))
 
-                if c["klass"] == "yielder":
+                if act_label and c["klass"] == "yielder":
                     self.state, c["robot"] = "yield_good", "yielded_blue"
                     c["t_good"], c["d_good"] = now, self._recent_d(now)
                     self._set_led("blue_flash")
@@ -1051,13 +1309,14 @@ class EncounterManager:
                 dn = self._recent_face_d(now)
                 comp = [(t, d + (tr - c["travel_pass"])) for (t, d), (_, tr) in zip(c["face_samples"], c["face_travel"])
                         if t >= c["t_pass"] - PASS_REF_SPAN_S]
-                if not c.get("final"):
+                if not c.get("final") and not away:   # (pivoting: the camera sweeps, the face says nothing)
                     # looming with the robot's own travel taken out (a margin for that estimate)
                     self._scale_update(c, now, k=PASS_GROW_X)
                     if c["grew"]:
                         return self._walked_as_robot_went(c, now)
                 # the distance rule needs the face to be growing too (box jitter alone moves the distance)
-                if dn is not None and c.get("d_pass") is not None and c.get("grow", 0.0) >= self._thr(c):
+                if not away and dn is not None and c.get("d_pass") is not None \
+                        and c.get("grow", 0.0) >= self._thr(c):
                     a_eff, _ = observe_thresholds(approach_m, still_m, c["d_pass"], fused=RANGER.fused())
                     walked = (c["d_pass"] - dn) - moved   # robot's own travel taken out
                     # the slope too, on distances with the robot's travel added back
@@ -1071,7 +1330,7 @@ class EncounterManager:
                         return self._walked_as_robot_went(c, now)
                 else:
                     c["pass_since"] = None
-                if gone and c.get("decision") == "observe" and comp:
+                if gone and not away and c.get("decision") == "observe" and comp:
                     # out of sight while the robot starts: did they walk on towards and past it?
                     a_eff, _ = observe_thresholds(approach_m, still_m, c.get("d_pass"), fused=RANGER.fused())
                     sc = list(c["scale"])
@@ -1090,7 +1349,7 @@ class EncounterManager:
             self._set_led("red_flash")
             moved = travel - c["travel_go"]
             dn = self._recent_d(now)
-            if dn is not None and c["d_go"] is not None:
+            if not away and dn is not None and c["d_go"] is not None:
                 c["approach_max"] = max(c["approach_max"], (c["d_go"] - dn) - moved)
             if (moved >= PASS_TRAVEL_M and gone) or now - c["t_go"] > GO_MAX_S:
                 blocked = c["safety"] or c["approach_max"] >= approach_m
@@ -1125,7 +1384,8 @@ class EncounterManager:
                 "ratio": RANGER.ratio,
                 "faces": [[round(t - t0, 2), round(s, 4), round(x, 3), round(d, 3), round(tr - c["travel0"], 3)]
                           for (t, _z, x, s), (_t2, d), (_t3, tr) in zip(c["scale"], c["face_samples"], c["face_travel"])],
-                "d0": c["d0"], "walking_in": bool(c.get("walking_in")),
+                "d0": c["d0"], "d0_src": c.get("d0_src"), "d0_face": c.get("d0_face"), "blind": bool(c.get("blind")),
+                "walking_in": bool(c.get("walking_in")),
                 "tof": [[round(t - t0, 2), round(d, 3)] for t, d in list(c["tof_samples"])[::2]],
                 "events": c.get("trace_ev", []),
             }
@@ -1185,6 +1445,10 @@ class EncounterManager:
         c = self.cur
         code = c["code"]
         led_used = c.get("led_used", "off")
+        if c.get("blind") and not c.get("faced"):
+            score = None    # met without a face (ToF / the last box) and none came back ahead: nothing to score
+        if c.get("tof0") is not None and c["tof0"] < float(self._cfg("safety_m", SAFETY_M)) + SAFETY_START_M:
+            score = None    # began with the robot already at the person's feet (it drove there): nothing to score
         if drive_on and not c.get("continued"):
             if not c.get("result_text") and c.get("decision") == "observe":
                 c["result_text"] = {
@@ -1204,9 +1468,12 @@ class EncounterManager:
             }.get(c.get("decision"), "Yol açık: robot yoluna devam ediyor.")
             self._continue(now, c["continue_text"])
         self._set_led("off")
-        if code and score is not None and (self._known is None or self._known(code)):
+        recorded = False
+        known = bool(code) and (self._known is None or self._known(code))
+        if known and score is not None:
             try:
                 self.book.record(code, score)
+                recorded = True
             except Exception:
                 pass
         after = self.book.summary(code) if code else None
@@ -1228,21 +1495,30 @@ class EncounterManager:
         self._append_log_locked(entry)
         self._write_trace(c, now, entry)
         cooldown_s = float(self._cfg("cooldown_s", COOLDOWN_S))
-        self.cool[code or ""] = now + cooldown_s
+        self.cool[code or ""] = (now + cooldown_s, c.get("pivots0", self._pivots))
         self.cool_any = now + COOLDOWN_ANY_S
+        self._met = (now, self._pivots, bool(c.get("blind") and not c.get("faced")))
         c["score"] = score
         self._stage(c, "done", now)
         self.last_view = self._view(c, now, done=True, after=after)
-        if code and score is not None and after:
+        # 12-20 eve (user: "kullanıcı ekranında bildirim yapsın kişiye puan verildi mi diye"): every encounter
+        # ends with "score given" or "no score" and why
+        if recorded and after:
             lbl = {"good": "İYİ", "bad": "KÖTÜ"}.get(after["label"]) or "YENİ · veri az"
             self._emit("done", {"good": "good", "bad": "bad"}.get(after["label"], "info"),
-                       f"Kaydedildi: {code} {fmt_score(score)}", f"{self._hist_text(after)} → {lbl}.")
-        elif c.get("verdict") in ("good", "bad"):
+                       f"Puan verildi: {code} {fmt_score(score)}", f"{self._hist_text(after)} → {lbl}.")
+        elif c.get("verdict") in ("good", "bad") and code and score is None:
             lbl = "İYİ" if c["verdict"] == "good" else "KÖTÜ"
-            self._emit("done", c["verdict"], f"Karşılaşma bitti: {code}",
+            self._emit("done", "info", f"Puan verilmedi: {code}",
                        f"Etiket zaten belli ({lbl}); ayar gereği puan değişmedi.")
+        elif not code:
+            self._emit("done", "info", "Puan verilmedi: bilinmeyen kişi",
+                       "Kişi tanınmadı: puan yalnız kayıtlı kişilere verilir.")
+        elif not known:
+            self._emit("done", "info", f"Puan verilmedi: {code}", "Kişi kayıtlı değil (Kişiler sekmesi).")
         else:
-            self._emit("done", "info", f"Karşılaşma bitti: {code or 'bilinmeyen kişi'}", "Bu karşılaşma puanlanmadı.")
+            self._emit("done", "info", f"Puan verilmedi: {code}",
+                       "Kanıt yok (kişi yaklaşmadan gitti ya da görev durdu): bu karşılaşma puanlanmadı.")
         self.state, self.cur = "idle", None
         self.n += 1
         score_txt = "" if score is None else " (yol verdi, +1)" if score > 0 else " (yol vermedi, 0)"

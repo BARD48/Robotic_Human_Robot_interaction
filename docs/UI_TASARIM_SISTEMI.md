@@ -71,7 +71,7 @@ Tuvaller (harita, hareket grafiği, kameradaki yüz kutuları) renkleri bu deği
 Sekmeler (soldan sağa ya da yukarıdan aşağı): Sürüş, Görev, Kişiler, Rota, Test, Sistem, Ayarlar. Arayüzün bütün metni Türkçedir (kullanıcı isteği, 12-19).
 - **Görev:** solda Otonom Sürüş kartı ve altında Operatör Modu kartı; sağda kamera, Canlı Görev Akışı ve Bildirimler.
   - Otonom Sürüş kartı plan panelidir (`#mAutoRow`): 1 · Rota (İleri-Geri / Kayıtlı Rota; ikisi de STOP'a kadar döngülü, tek yönlü Düz Git 12-19'da kaldırıldı), 2 · Robot nerede dönsün (dönüş noktası, hız), 3 · İnsan tespiti (aç/kapa, kişinin duracağı yer, fark etme mesafesi), ölçekli çizim, plan özeti, Otonom Sürüşü Başlat / Tam Ekran / Elle Devral (duraklamışken Otonoma Al) / STOP.
-  - Kişinin duracağı yer yalnızca planlama içindir ve tarayıcıda (localStorage) kalır; robota gönderilmez. Dönüş noktası, hız ve fark etme mesafesi başlatırken görev ayarlarına (`/mission/config`) yazılır. Plan notu `meetText()` ile tanınmayan kişiye tanıma mesafesine (`identify_m`) kadar yaklaşıldığını söyler. Otonom Sürüş ekranının durum sözcükleri büyük harf ve -IYOR biçimindedir (İLERLİYOR, BEKLİYOR, YAKLAŞIYOR…); tanımak için yaklaşma `slow` rengini kullanır.
+  - Kişinin duracağı yer yalnızca planlama içindir ve tarayıcıda (localStorage) kalır; robota gönderilmez. Dönüş noktası, hız ve fark etme mesafesi başlatırken görev ayarlarına (`/mission/config`) yazılır. Plan notu `meetText()` ile kişiye durma mesafesine (`identify_m`, 12-20'den beri herkes için) kadar yaklaşılıp durulduğunu söyler. Otonom Sürüş ekranının durum sözcükleri büyük harf ve -IYOR biçimindedir (İLERLİYOR, BEKLİYOR, YAKLAŞIYOR…); tanımak için yaklaşma `slow` rengini kullanır.
   - Otonom Sürüşü Başlat, tam ekran Otonom Sürüş ekranını (`#auOverlay`) açar ve planı başlatır. Bu ekran operatör ekranının parçalarını kullanır (`.op-overlay`, `.op-cmd`, `.op-steps`, `.op-pad`, `.op-actions`); `data-cmd` renkleri: go yeşil, stop kırmızı, slow turuncu, yield mavi, off gri.
   - Bildirimler kartındaki Telefon Sesi düğmesi ile ekrandaki düğme aynı ayarı (`voiceOn`) açıp kapar. Telefon sese henüz izin vermediyse iki düğmenin yazısı (`.voice-label`) "Sesi Aç" olur, `aria-pressed` false kalır ve sayfanın üstünde `#voiceBanner` izin ister; ana eylem (`.btn-primary`) yalnızca o banttaki Sesi Aç düğmesidir.
 - **Kişiler:** solda kamera, sağda tek kart "Kişiler ve Puanlar": katılımcı kodu ile kayıt, altında kayıt mesajı, kişi satırları ("x/n yol verdi · ort 0.67"; 3 karşılaşmadan sonra son karşılaşmaların ortalaması 0.5 ve üstüyse İyi, altıysa Kötü, puanlama etiketten sonra da sürer), CSV / sıfırla / otomatik kayıt, en altta açıklama.
@@ -102,9 +102,10 @@ Sekmelerin iç düzeni:
 | Ses izni bandı | `#voiceBanner` (`.offline-banner.voice-banner`) | Telefon sese izin vermediyse görünür; renkler `--accent-soft` / `--accent-line` / `--accent`. Sesi Aç (`#btn-voice-allow`, `.btn-primary`) ve Şimdi Değil (`#btn-voice-later`) |
 | Plan paneli | `.plan` | Alt başlıklar `.mission-group`; özet kutusu `.m-now` ve `data-level` (good / warn / info) |
 | Plan çizimi | `.plan-map` > `svg#mPlanSvg` | Renkler `pm-*` sınıflarından gelir: robot `--accent`, dönüş `--ok`, kişi `--warn`, fark etme alanı `--accent-soft` |
+| Dil seçimi | `#langCard` (Ayarlar'ın ilk kartı), `#langRow` `.btn-row.m-mode` | Türkçe / English düğmeleri `translate="no"` ve kendi `lang` öznitelikleriyle; seçim tarayıcıda saklanır (`uiLang`), sayfa aynı sekmede yeniden yüklenir |
 | Ayar alanı | `.cfg-field` > `label.cfg-name` (ad ve sağda aralık) + kutu + `.cfg-help` | Her ayarın altında ne işe yaradığı yazar. Değişen alan `.changed` alır (sarı çerçeve). Aç/kapa ayarlarında ad ve kutu `.cfg-check` satırındadır |
 
-Simgeler sayfadaki SVG sprite'tan `<use href="#i-...">` ile çağrılır ve her simge tek bir anlam taşır. Sabitlenmiş eşleşmeler: sekmeler `i-nav-*`, sil `i-x`, adım tamam `i-check`, adım kötü `i-bang`, ses / telefon sesi `i-volume` (yalnızca bu anlamda). Emoji ya da `×` / `✓` gibi karakterler simge olarak kullanılmaz. Metin içindeki ✓ / ✗ işaretleri (ör. "Doğru anladı ✓") birer cümle parçasıdır, simge sayılmaz.
+Simgeler sayfadaki SVG sprite'tan `<use href="#i-...">` ile çağrılır ve her simge tek bir anlam taşır. Sabitlenmiş eşleşmeler: sekmeler `i-nav-*`, sil `i-x`, adım tamam `i-check`, adım kötü `i-bang`, ses / telefon sesi `i-volume` (yalnızca bu anlamda), dil `i-globe`. Emoji ya da `×` / `✓` gibi karakterler simge olarak kullanılmaz. Metin içindeki ✓ / ✗ işaretleri (ör. "Doğru anladı ✓") birer cümle parçasıdır, simge sayılmaz.
 
 ## 6. JavaScript'in dayandığı noktalar (değiştirmeyin)
 
@@ -122,6 +123,7 @@ Simgeler sayfadaki SVG sprite'tan `<use href="#i-...">` ile çağrılır ve her 
   - `m-step` (ve `todo` / `active` / `done` / `skip` / `tone-*`), `m-toast`, `lvl-*`
   - `p-row`, `cfg-field`, `cfg-name`, `cfg-help`, `changed`, `tag-*`
   - plan çizimindeki `pm-*`
+- **İngilizce:** sayfa Türkçe yazılır; İngilizce `server/ui_lang_en.py` tablolarından gelir (tam metin, `{0}`/`{@0}`/`{#0}` şablonları, parça parça). Yeni bir Türkçe metin eklerken İngilizcesini de oraya yazın ve `python tools/test_ui_lang.py` çalıştırın. Sayfaya metin olarak girmeyen yazılar (`confirm`, canvas `fillText`) `T('...')` ile sarılır. Ad ya da kod gösteren öğeye çeviri istenmiyorsa `translate="no"` verin.
 - `hidden` özniteliği her zaman gizler: `[hidden] { display: none !important; }`.
   - Bu kural eklenmeden önce Otonom ve Operatör mod satırları ikisi birden görünüyordu.
 - Simgeler: her simge tek anlam taşır. Operatör Modu kartı `i-headset`, Elle Sürüş kartı `i-gamepad` kullanır.

@@ -17,7 +17,7 @@ SPECS = {
     "safety_m": (0.15, float, 0.10, 0.40),
     # Detection & stop
     "engage_m": (2.0, float, 1.5, 3.0),     # 12-19 evening: at least 1.5 (was 0.5), see encounter.ENGAGE_OVER_ID_M
-    "identify_m": (1.0, float, 0.5, 2.0),   # unrecognized face: approach slowly up to this close
+    "identify_m": (1.0, float, 0.5, 2.0),   # stopping distance (12-20: for everyone): approach slowly up to this close
     "min_stop_s": (1.5, float, 0.3, 4.0),
     "id_wait_s": (2.0, float, 1.0, 8.0),
     "enroll_wait_s": (3.5, float, 2.0, 10.0),
@@ -33,10 +33,14 @@ SPECS = {
     "window": (5, int, 1, 10),
     "good_min": (0.50, float, 0.10, 1.00),
     "update_score_after_label": (True, bool, None, None),
+    "observe_after_label": (True, bool, None, None),
+    # 12-20 experiment: back-and-forth laps; the first detect_laps only observe, then act on the label
+    "experiment_laps": (5, int, 0, 20),      # 0: endless
+    "detect_laps": (3, int, 0, 20),   # 12-20: a labeled person is observed like a new one (no blue/red shortcut)
     # Good/Bad actions & LEDs
     "good_yield_wait_s": (5.0, float, 1.0, 15.0),
     "good_pass_if_waits": (True, bool, None, None),
-    "bad_stop_s": (0.5, float, 0.0, 2.5),
+    "bad_stop_s": (4.0, float, 0.0, 8.0),   # 12-20: was 0.5 (max 2.5): the robot seemed to ignore a bad person
     "display_hold_s": (5.0, float, 0.0, 10.0),   # OLED: the good/bad animation goes on this long after an encounter
     "led_enabled": (True, bool, None, None),
     "red_flash_hz": (5.0, float, 1.0, 10.0),

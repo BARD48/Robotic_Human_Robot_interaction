@@ -1,0 +1,13 @@
+[Unit]
+Description=HRI Wi-Fi at boot: phone hotspots first (60 s), else the robot's own chicken-hri
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /home/duckie/duckie_teleop/hri-wifi-boot.sh
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

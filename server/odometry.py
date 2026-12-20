@@ -10,11 +10,21 @@ while the wheels stand still, and the heading is frozen then, so the pose does n
 While the wheels move, every gyro sample turns the heading (not only when a tick arrives).
 The gyro's sign (how the IMU is mounted) is learned from the first real turns: only turns where the
 gyro also sees the body rotate count, so spinning the wheels in the air (or slipping) teaches nothing.
+12-20: the IMU samples come with gaps (on the robot at rest up to ~0.1 s between samples, plus delivery
+delays up to ~0.1 s; while pivoting it stalls up to ~0.25 s). Each sample is integrated over its own time
+step from the IMU's stamps, the rate shared between the samples on both sides of a gap (trapezoid); before,
+the arrival gap went to one sample, so a pivot's last fast sample counted for the whole gap after it.
+A gap is integrated whole up to GYRO_FRESH_S (after that the encoders carry the heading): with a 0.2 s cap
+the rest of a long stall was lost, and the robot turned on past the heading it reported.
+12-20 pm: the reported heading is the gyro's alone again. Carrying it on between samples with the encoders
+(12-20 am) made it 5x noisier while driving (one wheel's ticks arrive before the other's: +-5 degrees
+step to step) and jump 10-30 degrees in a pivot (the driven wheel slips), and the follower steered on that.
 """
 
 import math
 import threading
 import time
+from collections import deque
 
 WHEEL_RADIUS = 0.0318   # m, /data/config/calibrations/kinematics/<robot>.yaml
 BASELINE = 0.1          # m, distance between the wheels
@@ -25,6 +35,8 @@ BIAS_INIT_N = 60        # gyro samples at rest averaged for the first bias estim
 BIAS_INIT_MAX = 0.3     # rad/s: a real bias is smaller; faster is the robot starting to turn
 GYRO_STILL_RATE = 0.05  # rad/s: slower than this with the wheels still = bias, not a turn
 SIGN_MIN_RATIO = 0.4    # ... with the gyro seeing at least this share of it (else: wheels in the air)
+ENC_RATE_S = 0.15       # without the gyro, the encoders' turn rate is taken over this long (one wheel's
+                        # tick alone is a spike)
 
 
 class Odometry:
@@ -47,6 +59,11 @@ class Odometry:
         self._gyro_t = None
         self._gyro_seen = 0.0
         self._gyro_rate = 0.0               # signed, bias-corrected yaw rate (rad/s), smoothed
+        self._gyro_stamp = None             # the IMU's stamp of the last sample (s), if it sends one
+        self._rate_prev = 0.0               # last sample's bias-corrected rate (trapezoid)
+        self._enc_theta = 0.0               # heading from the encoders alone (counter-clockwise)
+        self._w_enc = 0.0                   # encoder turn rate (rad/s), over ENC_RATE_S
+        self._enc_hist = deque(maxlen=32)   # (time, encoder heading) for that rate
         self._v = 0.0
         self._w = 0.0
         self._t_step = None
@@ -71,14 +88,20 @@ class Odometry:
                 self._prev[side] = self._ticks[side]
             self._step(now)
 
-    def on_gyro(self, gz, now=None):
-        """Yaw rate (rad/s) from the IMU."""
+    def on_gyro(self, gz, now=None, stamp=None):
+        """Yaw rate (rad/s) from the IMU; stamp: the message's own time (s), when it has one."""
         now = time.monotonic() if now is None else now
         with self.lock:
-            dt = 0.0 if self._gyro_t is None else min(0.2, max(0.0, now - self._gyro_t))
+            if stamp and self._gyro_stamp and stamp > self._gyro_stamp:
+                dt = stamp - self._gyro_stamp    # the sample's own time step (bursts do not shift it)
+            else:
+                dt = 0.0 if self._gyro_t is None else max(0.0, now - self._gyro_t)
+            dt = min(GYRO_FRESH_S, dt)           # longer: the encoders carried the heading after that
+            self._gyro_stamp = stamp or None
             self._gyro_t = now
             self._gyro_seen = now
             rate = float(gz) - self.gyro_bias
+            prev, self._rate_prev = self._rate_prev, rate
             if self.gyro_sign is not None:
                 self._gyro_rate = 0.6 * self._gyro_rate + 0.4 * self.gyro_sign * rate
             still = now - self._last_motion > STILL_S
@@ -92,7 +115,7 @@ class Odometry:
                 self._gyro_used = self._gyro_theta  # wheels still: the robot is not turning
                 return
             # moving, or turning before the first encoder tick of a move (that is not bias)
-            dth = rate * dt
+            dth = 0.5 * (prev + rate) * dt   # trapezoid: a gap is shared by the samples on both sides
             self._gyro_theta += dth
             if self.use_gyro and self.gyro_sign is not None:
                 self.theta = (self.theta + self.gyro_sign * dth + math.pi) % (2 * math.pi) - math.pi
@@ -110,10 +133,13 @@ class Odometry:
         self._prev = dict(self._ticks)
         if dl == 0.0 and dr == 0.0:
             self._decay(now)
+            self._enc_rate(now)
             return
         self._last_motion = now
         d = (dl + dr) / 2
         dth_enc = (dr - dl) / self.baseline
+        self._enc_theta += dth_enc
+        self._enc_rate(now)
         dth_gyro_raw = self._gyro_theta - self._gyro_used
         self._gyro_used = self._gyro_theta
         if self.gyro_sign is None and self.use_gyro:
@@ -141,23 +167,35 @@ class Odometry:
             self._w = 0.7 * self._w + 0.3 * (dth / dt)
         self._t_step = now
 
+    def _enc_rate(self, now):
+        h = self._enc_hist
+        h.append((now, self._enc_theta))
+        while len(h) > 2 and now - h[1][0] >= ENC_RATE_S:
+            h.popleft()
+        if now - h[0][0] >= 0.05:
+            self._w_enc = (self._enc_theta - h[0][1]) / (now - h[0][0])
+
     def _decay(self, now):
         if now - self._last_motion > STILL_S:
-            self._v = self._w = 0.0
+            self._v = self._w = self._w_enc = 0.0
         self._t_step = now
 
     # -- output -------------------------------------------------------------------------------
-    def state(self):
+    def state(self, now=None):   # now: kept for callers (the reading no longer depends on it)
         with self.lock:
             fresh = self._ticks["left"] is not None and self._ticks["right"] is not None
+            gyro = getattr(self, "source", None) == "gyro" and fresh
+            # turn rate: the gyro's own reading while it is in use (also between samples: after a pivot
+            # its last, still fast reading keeps the follower settling, which is the safe side); without
+            # it the encoders' over ENC_RATE_S (one wheel's step alone is a spike)
+            w = self._gyro_rate if gyro else self._w_enc
             return {
                 "ok": fresh,
                 "x": round(self.x, 4),
                 "y": round(self.y, 4),
                 "theta": round(self.theta, 4),
                 "v": round(self._v, 3),
-                # turn rate: the gyro's own reading when it is in use (encoder steps make spikes)
-                "w": round(self._gyro_rate if getattr(self, "source", None) == "gyro" and fresh else self._w, 3),
+                "w": round(w, 3),
                 "distance": round(self.distance, 3),
                 "source": getattr(self, "source", "encoders") if fresh else None,
                 "gyro": self._gyro_t is not None,
