@@ -660,8 +660,12 @@ class RouteFollower:
         self._drive_s += dt
         v_meas = abs(float(pose.get("v") or 0.0))
         w_meas = float(pose.get("w") or 0.0)
+        # 12-22 robot trace: learning while slowed for a person, on the extension and near the leg's end (where
+        # the aim swings to the U-turn's shifted end) took the trim from +0.03 to -0.13 in one leg; every later
+        # leg then pulled to one side. Only the plain middle of a leg teaches it now.
         if (v_meas > 0.03 and now >= self._learn_from and abs(w_meas) < TRIM_LEARN_W
-                and abs(aim) < TRIM_LEARN_RAD and abs(cross) < TRIM_LEARN_M):
+                and abs(aim) < TRIM_LEARN_RAD and abs(cross) < TRIM_LEARN_M
+                and cap is None and not ext and dist > END_RAMP_M + LOOKAHEAD_M):
             self._i = _clamp(self._i + TRIM_GAIN * aim * dt, -TRIM_MAX, TRIM_MAX)
 
         s = _clamp(STEER_GAIN * aim - STEER_DAMP * w_meas + self._i, -STEER_MAX, STEER_MAX)

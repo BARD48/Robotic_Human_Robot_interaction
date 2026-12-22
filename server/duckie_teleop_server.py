@@ -5284,7 +5284,7 @@ class TeleopState:
             get_encounter_cap=lambda: self.mission_config.get("encounter_speed", 0.20),
             leg_hold=self._hri_leg_hold,
             driver_alive=lambda: time.monotonic() - self.exec_time < 1.0,
-            max_laps=lambda: self.mission_config.get("experiment_laps", 5),
+            max_laps=self._experiment_max_laps,
         )
         self.routes = RouteStore(route_file_path())
         print(f"Routes on: saved in {self.routes.path}", flush=True)
@@ -5426,11 +5426,35 @@ class TeleopState:
             time.sleep(0.1)
 
     # ---- HRI: who yields (encounter.py, yield_policy.py) ----
+    EXP_EXTRA_LAPS = 3   # 12-22: at most this many laps more when the label (or the acting laps) came late
+
+    def _experiment_max_laps(self):
+        """experiment_laps, longer while the acting encounters (experiment_laps - detect_laps) are not all
+        done yet: a lap without an encounter during the detect laps left the label short (12-22 robot log)."""
+        try:
+            exp = int(self.mission_config.get("experiment_laps", 5))
+            det = int(self.mission_config.get("detect_laps", 3))
+        except (TypeError, ValueError):
+            return 0
+        if exp <= 0:
+            return 0
+        r, enc = getattr(self, "route", None), self.encounters
+        laps = r.laps if r is not None else 0
+        need = max(0, exp - det)
+        done = enc.act_done if enc is not None else need
+        if done >= need or laps >= exp + self.EXP_EXTRA_LAPS:
+            return min(max(exp, laps), exp + self.EXP_EXTRA_LAPS)
+        return max(exp, laps + 1)
+
     def _experiment_lap(self):
         """Laps done in a back-and-forth experiment run (0, 1, ...), or None when no experiment runs."""
         r = self.route
         if not (r.loop and r.state in ("running", "waiting", "paused") and r._lap_limit() > 0):
             return None
+        enc = self.encounters
+        if enc is not None and getattr(self, "_exp_run", None) != r._run:
+            self._exp_run = r._run        # a new run: count its acting encounters from 0
+            enc.act_done = 0
         return r.laps
 
     def _hri_gate(self, now, turning):

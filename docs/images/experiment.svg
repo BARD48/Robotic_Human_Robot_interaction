@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600" viewBox="0 0 1200 600" role="img" aria-labelledby="t d">
+  <title id="t">The 5-lap experiment</title>
+  <desc id="d">Laps 1 to 3 observe and score each encounter. Laps 4 and 5 act on the label: a good person gets a stop, a blue flash and "Please, go ahead"; a bad person gets a red flash, "Please wait, I'll go first" and the robot drives on.</desc>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="600" rx="18" fill="#0d1117"/>
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
+    <text x="48" y="64" fill="#f8fafc" font-size="28" font-weight="800">The 5-lap experiment</text>
+    <text x="48" y="94" fill="#94a3b8" font-size="16">One lap = there and back on a straight line. The person stands on the path; the robot notices them at 1.5 m and stops at 0.7 m.</text>
+
+    <!-- laps 1-3 -->
+    <rect x="48" y="124" width="646" height="190" rx="14" fill="#111827" stroke="#334155"/>
+    <text x="72" y="156" fill="#93c5fd" font-size="14" font-weight="700" letter-spacing="2">LAPS 1 · 2 · 3 — OBSERVE AND SCORE</text>
+    <g font-size="15">
+      <rect x="72" y="174" width="186" height="118" rx="10" fill="#0b1220" stroke="#1f2a44"/>
+      <text x="165" y="202" fill="#e2e8f0" font-weight="700" text-anchor="middle">1 · Notice</text>
+      <text x="165" y="228" fill="#94a3b8" text-anchor="middle">a face on the path</text>
+      <text x="165" y="250" fill="#94a3b8" text-anchor="middle">within 1.5 m,</text>
+      <text x="165" y="272" fill="#94a3b8" text-anchor="middle">slow approach</text>
+
+      <rect x="278" y="174" width="186" height="118" rx="10" fill="#0b1220" stroke="#1f2a44"/>
+      <text x="371" y="202" fill="#e2e8f0" font-weight="700" text-anchor="middle">2 · Stop and identify</text>
+      <text x="371" y="228" fill="#94a3b8" text-anchor="middle">stop at 0.7 m,</text>
+      <text x="371" y="250" fill="#94a3b8" text-anchor="middle">match the face to a</text>
+      <text x="371" y="272" fill="#94a3b8" text-anchor="middle">participant code (SFace)</text>
+
+      <rect x="484" y="174" width="186" height="118" rx="10" fill="#0b1220" stroke="#1f2a44"/>
+      <text x="577" y="202" fill="#e2e8f0" font-weight="700" text-anchor="middle">3 · Score</text>
+      <text x="577" y="228" fill="#86efac" text-anchor="middle">person gave way → +1</text>
+      <text x="577" y="250" fill="#fca5a5" text-anchor="middle">person did not → 0</text>
+      <text x="577" y="272" fill="#94a3b8" text-anchor="middle">saved per code</text>
+    </g>
+    <line x1="258" y1="233" x2="276" y2="233" stroke="#64748b" stroke-width="2" marker-end="url(#arr)"/>
+    <line x1="464" y1="233" x2="482" y2="233" stroke="#64748b" stroke-width="2" marker-end="url(#arr)"/>
+
+    <!-- label rule -->
+    <rect x="726" y="124" width="426" height="190" rx="14" fill="#111827" stroke="#334155"/>
+    <text x="750" y="156" fill="#fde68a" font-size="14" font-weight="700" letter-spacing="2">LABEL AFTER 3 ENCOUNTERS</text>
+    <g font-size="16">
+      <text x="750" y="194" fill="#e2e8f0">mean score ≥ 0.5</text>
+      <rect x="1000" y="176" width="128" height="28" rx="14" fill="#0b2a4a" stroke="#3b82f6"/>
+      <text x="1064" y="196" fill="#93c5fd" font-weight="700" text-anchor="middle">good</text>
+      <text x="750" y="236" fill="#e2e8f0">mean score &lt; 0.5</text>
+      <rect x="1000" y="218" width="128" height="28" rx="14" fill="#3a0d0d" stroke="#ef4444"/>
+      <text x="1064" y="238" fill="#fca5a5" font-weight="700" text-anchor="middle">bad</text>
+      <text x="750" y="280" fill="#94a3b8" font-size="14">Only laps 1–3 count. In laps 4–5 the label is</text>
+      <text x="750" y="300" fill="#94a3b8" font-size="14">frozen and nothing new is scored.</text>
+    </g>
+    <line x1="694" y1="219" x2="724" y2="219" stroke="#64748b" stroke-width="2" marker-end="url(#arr)"/>
+
+    <!-- laps 4-5 -->
+    <text x="48" y="360" fill="#f8fafc" font-size="14" font-weight="700" letter-spacing="2">LAPS 4 · 5 — ACT ON THE LABEL</text>
+
+    <rect x="48" y="376" width="540" height="150" rx="14" fill="#0b1a33" stroke="#3b82f6" stroke-width="2"/>
+    <circle cx="90" cy="418" r="14" fill="#3b82f6"/>
+    <circle cx="90" cy="418" r="24" fill="#3b82f6" opacity="0.25"/>
+    <text x="126" y="414" fill="#bfdbfe" font-size="20" font-weight="800">Good person → yield</text>
+    <text x="126" y="438" fill="#93c5fd" font-size="15">blue LED flash</text>
+    <g font-size="15" fill="#cbd5e1">
+      <text x="72" y="474">• stops at 0.7 m and waits at least 3 s, until the path is clear</text>
+      <text x="72" y="500">• phone voice: <tspan fill="#ffffff" font-weight="700">“Please, go ahead.”</tspan></text>
+    </g>
+
+    <rect x="612" y="376" width="540" height="150" rx="14" fill="#2a0f12" stroke="#ef4444" stroke-width="2"/>
+    <circle cx="654" cy="418" r="14" fill="#ef4444"/>
+    <circle cx="654" cy="418" r="24" fill="#ef4444" opacity="0.25"/>
+    <text x="690" y="414" fill="#fecaca" font-size="20" font-weight="800">Bad person → pass</text>
+    <text x="690" y="438" fill="#fca5a5" font-size="15">red LED flash</text>
+    <g font-size="15" fill="#cbd5e1">
+      <text x="636" y="474">• stops at 0.7 m, then drives on without waiting</text>
+      <text x="636" y="500">• phone voice: <tspan fill="#ffffff" font-weight="700">“Please wait, I’ll go first.”</tspan></text>
+    </g>
+
+    <!-- end -->
+    <rect x="48" y="546" width="1104" height="38" rx="10" fill="#111827" stroke="#334155"/>
+    <text x="72" y="571" fill="#e2e8f0" font-size="15"><tspan font-weight="700">End:</tspan> “The experiment is over. Thank you for taking part.”  <tspan fill="#94a3b8">· up to 3 extra laps if an act-lap encounter was missed</tspan></text>
+  </g>
+</svg>

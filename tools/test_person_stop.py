@@ -1009,6 +1009,59 @@ o = run(None, L=1.3, seconds=40.0, tof="person")
 check("51. nobody there: no stop, no 'slow' or 'hold' at all, laps >= 1",
       not o["stops"] and {a for tt, a in o["acts"]} == {"drive"} and o["laps"] >= 1, ({a for tt, a in o["acts"]}, o["laps"]))
 
+# ---- 52-56: 12-22 experiment act laps (lap >= detect_laps): label frozen, good = stop + blue, bad = red + go ----
+def exp_meet(scores, lap, leave=True):
+    book = new_book("n-exp-")
+    for s in scores:
+        book.record("P", s)
+    w = World(); m = manager(w, "n-exp-", book=book, cfg=robot_cfg(bad_stop_s=4.0))
+    m.lap_fn = lambda: lap
+    tick(w, m, 0.5, lambda tt: [face_at(1.3, "P")])
+    t_stop, led, st = None, set(), None
+    while w.t < 9.0 and m.state not in ("go", "yield_good", "observe", "let_pass"):
+        tick(w, m, w.t + 0.05, lambda tt: [face_at(0.7, "P")])
+        if m.state == "stop" and t_stop is None:
+            t_stop = w.t
+        led.add(m._led_mode)
+    st = m.state
+    led.add(m._led_mode)
+    took = None if t_stop is None else round(w.t - t_stop, 2)
+    if leave:
+        w.travel += 0.4
+        tick(w, m, w.t + 8.0, lambda tt: [])
+    return st, led, took, list(book.summary("P")["scores"])
+st, led, took, after = exp_meet([yp.SCORE_NONE] * 3, lap=3)
+check("52. act lap 4, bad person (0,0,0): no 4 s bad stop, red flash and go within 1.5 s of the stop; nothing scored",
+      st == "go" and "red_flash" in led and took is not None and took <= 1.5 and after == [yp.SCORE_NONE] * 3,
+      (st, led, took, after))
+st, led, took, after = exp_meet([yp.SCORE_CLEAR] * 3, lap=4)
+check("53. act lap 5, good person (1,1,1): stops in yield_good with the blue flash; nothing scored",
+      st == "yield_good" and "blue_flash" in led and after == [yp.SCORE_CLEAR] * 3, (st, led, after))
+r = [exp_meet(sc, lap=3) for sc in ([yp.SCORE_NONE, yp.SCORE_NONE], [yp.SCORE_CLEAR], [])]
+check("54. act lap, fewer than 3 scores (no label yet): watched (observe, scorable), not acted on",
+      all(x[0] == "observe" and "blue_flash" not in x[1] and "red_flash" not in x[1] for x in r),
+      [(x[0], x[3]) for x in r])
+def good_face_lost():   # 12-22 robot: blue flash, the face lost at once -> it drove on after 1.6 s
+    book = good_book("n-exp2-")
+    w = World(); m = manager(w, "n-exp2-", book=book, cfg=robot_cfg())
+    m.lap_fn = lambda: 4
+    tick(w, m, 0.5, lambda tt: [face_at(1.3, "P")])
+    while w.t < 9.0 and m.state != "yield_good":
+        tick(w, m, w.t + 0.05, lambda tt: [face_at(0.7, "P")])
+    t_good = w.t
+    acts = tick(w, m, w.t + 6.0, lambda tt: [])
+    held = 0.05 * (acts.index("drive") if "drive" in acts else len(acts))
+    return m.state, round(held, 2), m.act_done
+st, held, n_act = good_face_lost()
+check("57. act lap, good person, face lost right after the blue flash: still holds >= GOOD_YIELD_MIN_S (3 s); act_done 1",
+      held >= en.GOOD_YIELD_MIN_S - 0.06 and n_act == 1, (st, held, n_act))
+st, led, took, after = exp_meet([yp.SCORE_CLEAR] * 3, lap=2)
+check("55. detect lap 3, good person: still watched (observe), not the blue shortcut",
+      st == "observe" and "blue_flash" not in led, (st, led))
+st, led, took, after = exp_meet([yp.SCORE_NONE] * 3, lap=None)
+check("56. no experiment (lap None), observe_after_label on: watched as before",
+      st == "observe", (st, led))
+
 print()
 print(f"{sum(RESULTS)} PASS / {len(RESULTS) - sum(RESULTS)} FAIL")
 sys.exit(0 if all(RESULTS) else 1)

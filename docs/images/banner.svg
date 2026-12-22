@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="340" viewBox="0 0 1280 340" role="img" aria-labelledby="t d">
+  <title id="t">This Time, I Will Wait: a Duckiebot that learns who gives way</title>
+  <desc id="d">Banner: the robot meets a person on its path, stops at 0.7 m and decides whether to yield (blue light) or pass (red light).</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="1" stop-color="#111a2e"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#1e293b" stroke-width="1"/>
+    </pattern>
+    <radialGradient id="blueGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#3b82f6" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#3b82f6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="redGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ef4444" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#ef4444" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1280" height="340" rx="18" fill="url(#bg)"/>
+  <rect width="1280" height="340" rx="18" fill="url(#grid)" opacity="0.55"/>
+
+  <!-- text block -->
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
+    <text x="64" y="86" fill="#facc15" font-size="17" font-weight="700" letter-spacing="3">AID 466 · HUMAN–ROBOT INTERACTION</text>
+    <text x="64" y="146" fill="#f8fafc" font-size="54" font-weight="800">This Time, I Will Wait</text>
+    <text x="64" y="190" fill="#cbd5e1" font-size="22">A Duckiebot that recognizes people on its path, learns who</text>
+    <text x="64" y="220" fill="#cbd5e1" font-size="22">gives way, and then decides whether to yield or to pass.</text>
+    <g font-size="15" font-weight="600">
+      <rect x="64" y="252" width="148" height="34" rx="17" fill="#0f2a1f" stroke="#22c55e"/>
+      <text x="138" y="274" fill="#86efac" text-anchor="middle">Face ID on-board</text>
+      <rect x="222" y="252" width="132" height="34" rx="17" fill="#13213d" stroke="#3b82f6"/>
+      <text x="288" y="274" fill="#93c5fd" text-anchor="middle">ROS Noetic</text>
+      <rect x="364" y="252" width="150" height="34" rx="17" fill="#1f1a0b" stroke="#facc15"/>
+      <text x="439" y="274" fill="#fde68a" text-anchor="middle">Jetson Nano</text>
+      <rect x="524" y="252" width="178" height="34" rx="17" fill="#1e1b2e" stroke="#a78bfa"/>
+      <text x="613" y="274" fill="#c4b5fd" text-anchor="middle">Phone web UI · TR/EN</text>
+    </g>
+  </g>
+
+  <!-- scene: floor line -->
+  <g transform="translate(760 0)">
+    <rect x="0" y="40" width="470" height="260" rx="16" fill="#0d1526" stroke="#1f2a44"/>
+    <line x1="24" y1="232" x2="446" y2="232" stroke="#334155" stroke-width="2"/>
+    <line x1="24" y1="232" x2="446" y2="232" stroke="#64748b" stroke-width="2" stroke-dasharray="6 8"/>
+
+    <!-- robot -->
+    <ellipse cx="128" cy="150" rx="70" ry="70" fill="url(#blueGlow)"/>
+    <g>
+      <rect x="82" y="150" width="96" height="62" rx="12" fill="#facc15"/>
+      <rect x="96" y="132" width="68" height="26" rx="8" fill="#eab308"/>
+      <rect x="150" y="164" width="22" height="18" rx="5" fill="#0b1220"/>
+      <circle cx="161" cy="173" r="5" fill="#38bdf8"/>
+      <circle cx="104" cy="216" r="16" fill="#1f2937" stroke="#475569" stroke-width="3"/>
+      <circle cx="160" cy="216" r="16" fill="#1f2937" stroke="#475569" stroke-width="3"/>
+      <circle cx="92" cy="166" r="6" fill="#3b82f6"/>
+      <circle cx="112" cy="166" r="6" fill="#3b82f6"/>
+    </g>
+
+    <!-- distance marker -->
+    <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
+      <line x1="182" y1="262" x2="320" y2="262" stroke="#94a3b8" stroke-width="2"/>
+      <line x1="182" y1="254" x2="182" y2="270" stroke="#94a3b8" stroke-width="2"/>
+      <line x1="320" y1="254" x2="320" y2="270" stroke="#94a3b8" stroke-width="2"/>
+      <text x="251" y="288" fill="#e2e8f0" font-size="16" font-weight="700" text-anchor="middle">stops at 0.7 m</text>
+    </g>
+
+    <!-- person -->
+    <g>
+      <circle cx="352" cy="96" r="20" fill="#f1f5f9"/>
+      <rect x="330" y="122" width="44" height="72" rx="18" fill="#cbd5e1"/>
+      <rect x="334" y="186" width="14" height="46" rx="6" fill="#94a3b8"/>
+      <rect x="356" y="186" width="14" height="46" rx="6" fill="#94a3b8"/>
+      <!-- face box -->
+      <rect x="326" y="70" width="52" height="54" rx="6" fill="none" stroke="#22c55e" stroke-width="3"/>
+      <rect x="326" y="48" width="44" height="20" rx="4" fill="#22c55e"/>
+      <text x="348" y="63" fill="#052e16" font-family="Consolas, Menlo, monospace" font-size="13" font-weight="700" text-anchor="middle">P07</text>
+    </g>
+
+    <!-- speech bubble -->
+    <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
+      <rect x="168" y="62" width="138" height="50" rx="12" fill="#1d4ed8"/>
+      <path d="M190 112 L178 128 L206 112 Z" fill="#1d4ed8"/>
+      <text x="237" y="85" fill="#ffffff" font-size="14" font-weight="700" text-anchor="middle">“Please,</text>
+      <text x="237" y="103" fill="#ffffff" font-size="14" font-weight="700" text-anchor="middle">go ahead.”</text>
+    </g>
+  </g>
+</svg>

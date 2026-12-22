@@ -53,6 +53,7 @@ ID_WAIT_S = 2.0         # wait up to this long for a known face to be recognized
 ENROLL_WAIT_S = 3.5     # wait up to this long while auto-enrollment is collecting samples
 BAD_STOP_S = 4.0        # pause before a bad person gets red-flash pass (12-20: was 0.5, seemed to ignore them)
 GOOD_YIELD_WAIT_S = 5.0 # max wait while yielding with blue flash before proceeding if person stays still
+GOOD_YIELD_MIN_S = 3.0  # 12-22: yield_good always stands at least this long (a lost face ended it after 1.6 s)
 WAIT_DETECT_S = 3.0     # standing still this long while the robot waits = yielding
 OBSERVE_MAX_S = 6.0     # max observation window before deciding
 APPROACH_M = 0.20       # came this much closer = kept coming
@@ -149,6 +150,7 @@ class EncounterManager:
         self._clock = clock
         self._wall = wall
         self.lap_fn = None              # () -> laps done in an experiment run, or None (no experiment)
+        self.act_done = 0               # 12-22: label-acting encounters in this experiment run (server resets it)
         self._known = known             # code -> still a participant?
         self.config = config            # optional MissionConfig
         self._on_led = on_led           # optional callback(mode) or callback(mode, duration=...)
@@ -1061,8 +1063,11 @@ class EncounterManager:
                 # new one on every pass; the label keeps updating. Off: the old blue-yield / red-pass shortcut.
                 act_label = not bool(self._cfg("observe_after_label", True))
                 lap = self.lap_fn() if self.lap_fn is not None else None
+                exp_laps = False
                 if lap is not None:   # 12-20 experiment: observe in the first detect_laps laps, then act on the label
-                    act_label = lap >= int(self._cfg("detect_laps", 3))
+                    act_label = exp_laps = lap >= int(self._cfg("detect_laps", 3))
+                # 12-22: after the detect laps a labelled person (min_encounters scores) is not watched or scored
+                # again; a person still without a label is watched and scored until they have one.
                 watch = (not c["code"]) or self.book.klass(c["code"]) == "new" or not act_label
                 if watch:   # standing counts from the stop on
                     a_s, s_s = observe_thresholds(approach_m, still_m, self._recent_d(now), fused=RANGER.fused())
@@ -1095,20 +1100,28 @@ class EncounterManager:
                         msg = "yeni kişi kaydediliyor..." if enrolling else "kişi tanınıyor..."
                         return ("hold", self._say(f"Durdu: {msg}"))
 
-                c["klass"] = self.book.klass(c["code"]) if c["code"] else "new"
+                exp_act = exp_laps and ((not c["code"]) or self.book.klass(c["code"]) != "new")
+                if exp_act:
+                    c["frozen"] = True      # nothing scored (see _finish); not recognized: treated as good
+                    c["klass"] = self.book.klass(c["code"]) if c["code"] else "yielder"
+                else:
+                    c["klass"] = self.book.klass(c["code"]) if c["code"] else "new"
                 c["before"] = self.book.summary(c["code"])["score"] if c["code"] else None
                 if "analyzed" not in c["stages"]:
                     self._identify_and_analyze(now)
 
                 if act_label and c["klass"] == "non_yielder":
                     # 12-20 eve: the same stop as everyone (min_stop_s), longer if bad_stop_s says so ("always
-                    # the same process"; at 0.5 s the robot seemed not to stop for a recognized person at all)
-                    if now - c["t0"] < max(bad_stop_s, min_stop_s):
+                    # the same process"; at 0.5 s the robot seemed not to stop for a recognized person at all).
+                    # 12-22 experiment act laps: no extra stop: red flash + voice and go once identified.
+                    if not exp_act and now - c["t0"] < max(bad_stop_s, min_stop_s):
                         return ("hold", self._say(f"{self._name()} (kötü): kısa duruş."))
                     self.state, c["robot"] = "go", "went"
                     c["t_go"], c["travel_go"], c["d_go"] = now, travel, self._recent_d(now)
                     self._set_led("red_flash")
                     c["decision"] = "go_red"
+                    if exp_act:
+                        self.act_done += 1
                     self._stage(c, "decided", now)
                     self._emit("decide", "bad", f"Karar: {self._name()} KÖTÜ — yol verilmeyecek",
                                "Kırmızı selektör yanıyor; robot yol vermeden geçecek (ön ToF güvenlik kilidi açık).")
@@ -1122,6 +1135,8 @@ class EncounterManager:
                 if act_label and c["klass"] == "yielder":
                     self.state, c["robot"] = "yield_good", "yielded_blue"
                     c["t_good"], c["d_good"] = now, self._recent_d(now)
+                    if exp_act:
+                        self.act_done += 1
                     self._set_led("blue_flash")
                     c["decision"] = "yield_blue"
                     self._stage(c, "decided", now)
@@ -1241,7 +1256,8 @@ class EncounterManager:
                 self._set_led("blue_flash")
                 good_wait_s = float(self._cfg("good_yield_wait_s", GOOD_YIELD_WAIT_S))
                 good_pass = bool(self._cfg("good_pass_if_waits", True))
-                if now - c["seen"] > CLEAR_S and (tof is None or tof > TOF_CLEAR_M):
+                if (now - c["t_good"] >= GOOD_YIELD_MIN_S and now - c["seen"] > CLEAR_S
+                        and (tof is None or tof > TOF_CLEAR_M)):
                     # passed while the robot yielded: as offered (+1), unless they came into the safety distance
                     score = (score_no_yield if c["safety"] else score_yield) if update_after else None
                     self._finish(now, score, "passed after blue yield" + (" (too close)" if c["safety"] else ""))
@@ -1441,12 +1457,22 @@ class EncounterManager:
             yes = sum(1 for v in h.get("scores") or [] if v >= SCORE_CLEAR)
         return f"Son {n}/{need} karşılaşma: {yes} yol verdi, {n - yes} yol vermedi."
 
+    def _labelled_in_act_laps(self, code):
+        """12-22: True in an experiment's act laps (after detect_laps laps) for a person who already has a
+        label: their label is frozen, so nothing more is scored for them."""
+        lap = self.lap_fn() if self.lap_fn is not None else None
+        if lap is None or lap < int(self._cfg("detect_laps", 3)) or not code:
+            return False
+        return self.book.klass(code) != "new"
+
     def _finish(self, now, score, why, drive_on=True):
         c = self.cur
         code = c["code"]
         led_used = c.get("led_used", "off")
         if c.get("blind") and not c.get("faced"):
             score = None    # met without a face (ToF / the last box) and none came back ahead: nothing to score
+        if c.get("frozen") or self._labelled_in_act_laps(code):
+            score = None    # 12-22 experiment act laps: the label comes from the detect laps only
         if c.get("tof0") is not None and c["tof0"] < float(self._cfg("safety_m", SAFETY_M)) + SAFETY_START_M:
             score = None    # began with the robot already at the person's feet (it drove there): nothing to score
         if drive_on and not c.get("continued"):
